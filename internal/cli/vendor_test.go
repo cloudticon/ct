@@ -227,3 +227,20 @@ __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: nam
 	require.NoError(t, err)
 	assert.Contains(t, out, "name: x-cm")
 }
+
+func TestVendor_SelectedPinsShareOneCopy(t *testing.T) {
+	useFakeRemote(t, selRemote())
+	dir := writeProject(t, selMain, map[string]string{"values.json": `{}`})
+	_, err := runCmdV(t, "lock", dir)
+	require.NoError(t, err)
+	_, err = runCmdV(t, "vendor", dir)
+	require.NoError(t, err)
+
+	assert.DirExists(t, filepath.Join(dir, "vendor", "github.com", "acme", "k8s@v1.35.0"))
+	assert.NoDirExists(t, filepath.Join(dir, "vendor", "github.com", "acme", "k8s@v1.33.2"))
+
+	offlineCache(t)
+	out, err := runCmd(t, "template", "demo", dir, "--offline")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
+}

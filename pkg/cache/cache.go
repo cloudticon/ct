@@ -12,12 +12,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 type PackageRef struct {
-	Host    string
-	Owner   string
-	Repo    string
+	Host  string
+	Owner string
+	Repo  string
+	// Dir is the slash-separated directory inside the repository that is
+	// the package; "" for a whole repository.
+	Dir     string
 	Version string
 }
 
@@ -52,8 +57,18 @@ func ParsePackageURL(rawURL string) (*PackageRef, error) {
 			return nil, invalid
 		}
 	}
-	if IsWellKnownHost(m[1]) && len(segments) != 2 {
+	if IsWellKnownHost(m[1]) && len(segments) < 2 {
 		return nil, invalid
+	}
+	// A directory package (host/owner/repo/dir@version) needs a version:
+	// without one the tag cannot be told from the repository's own.
+	dir := ""
+	if IsWellKnownHost(m[1]) && len(segments) > 2 {
+		if m[3] == "" {
+			return nil, invalid
+		}
+		dir = strings.Join(segments[2:], "/")
+		segments = segments[:2]
 	}
 	// Versions are git refs: they may contain '/' (feature/x) but never '..'
 	// or a leading '-', which would also let them escape the cache directory
@@ -66,6 +81,7 @@ func ParsePackageURL(rawURL string) (*PackageRef, error) {
 		Host:    m[1],
 		Owner:   strings.Join(segments[:last], "/"),
 		Repo:    segments[last],
+		Dir:     dir,
 		Version: m[3],
 	}, nil
 }
@@ -77,7 +93,39 @@ func (r *PackageRef) CacheKey() string {
 	}
 	// Keep branch names like feature/x in one directory.
 	version = strings.ReplaceAll(version, "/", "%2F")
-	return filepath.Join(r.Host, r.Owner, r.Repo+"@"+version)
+	return filepath.Join(r.Host, r.Owner, r.repoDir()+"@"+version)
+}
+
+// repoDir is the repository name followed by the package directory.
+func (r *PackageRef) repoDir() string {
+	return path.Join(r.Repo, r.Dir)
+}
+
+// GitRef is the ref to clone: the tag <dir>/<version> for a directory
+// package at a semver version (Go modules style), else the version itself
+// (a branch or commit, or "" for the default branch).
+func (r *PackageRef) GitRef() string {
+	if r.Dir != "" && semver.IsValid(r.Version) {
+		return r.Dir + "/" + r.Version
+	}
+	return r.Version
+}
+
+// Module is the package address without a version: host/owner/repo[/dir].
+func (r *PackageRef) Module() string {
+	return path.Join(r.Host, r.Owner, r.repoDir())
+}
+
+// WithVersion returns a copy of the ref at another version.
+func (r *PackageRef) WithVersion(v string) *PackageRef {
+	c := *r
+	c.Version = v
+	return &c
+}
+
+// URL is the package address as an import URL.
+func (r *PackageRef) URL() string {
+	return "https://" + r.Display()
 }
 
 // Cache is a package cache rooted at Dir. The zero value is not usable;
@@ -122,9 +170,9 @@ func (c *Cache) keyDir(ref *PackageRef, key string) (string, error) {
 }
 
 // Display is the package address as users write it in imports, without the
-// scheme: github.com/owner/repo@version.
+// scheme: github.com/owner/repo[/dir]@version.
 func (r *PackageRef) Display() string {
-	s := path.Join(r.Host, r.Owner, r.Repo)
+	s := r.Module()
 	if r.Version != "" {
 		s += "@" + r.Version
 	}
@@ -179,14 +227,14 @@ func (c *Cache) Resolve(rawURL string) (string, error) {
 		return pkgDir, nil
 	}
 
-	if c.Fetcher != nil {
-		err = c.install(ref, func(tmp string) (string, error) {
-			_, err := c.Fetcher(ref, "", tmp)
-			return pkgDir, err
-		})
-	} else {
-		err = download(ref, pkgDir)
+	fetch := c.Fetcher
+	if fetch == nil {
+		fetch = cloneOnly
 	}
+	err = c.install(ref, func(tmp string) (string, error) {
+		_, err := fetch(ref, "", tmp)
+		return pkgDir, err
+	})
 	if err != nil {
 		return "", fmt.Errorf("cannot download package %s: %w", ref.Display(), err)
 	}
@@ -222,8 +270,8 @@ const sizeCheckInterval = 200 * time.Millisecond
 // cloneFn fetches a package into an empty directory. Tests replace it.
 var cloneFn = func(ref *PackageRef, dir string) error {
 	args := []string{"clone", "--depth", "1"}
-	if ref.Version != "" {
-		args = append(args, "--branch", ref.Version)
+	if gitRef := ref.GitRef(); gitRef != "" {
+		args = append(args, "--branch", gitRef)
 	}
 	args = append(args, ref.GitURL(), dir)
 	out, err := runGit(dir, args...)
@@ -308,7 +356,7 @@ func cloneFailureReason(ref *PackageRef, dir, out string, err error) string {
 	low := strings.ToLower(out)
 	switch {
 	case strings.Contains(low, "remote branch") && strings.Contains(low, "not found"):
-		return fmt.Sprintf("version %q not found: the repository exists but has no tag or branch with that name", ref.Version)
+		return fmt.Sprintf("version %q not found: the repository exists but has no tag or branch with that name", ref.GitRef())
 	case strings.Contains(low, "could not resolve host"):
 		return fmt.Sprintf("host %s is unreachable", ref.Host)
 	case strings.Contains(low, "authentication failed"),
@@ -333,40 +381,6 @@ func cloneFailureReason(ref *PackageRef, dir, out string, err error) string {
 	return strings.Join(strings.Fields(last), " ")
 }
 
-// download clones into a temporary sibling of destDir and renames it into
-// place, so an interrupted or failed clone never leaves a half-filled cache
-// entry that later runs would trust.
-func download(ref *PackageRef, destDir string) error {
-	parent := filepath.Dir(destDir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return fmt.Errorf("creating cache directory: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp(parent, ".download-*")
-	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	if err := cloneFn(ref, tmpDir); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(filepath.Join(tmpDir, ".git")); err != nil {
-		return fmt.Errorf("removing .git: %w", err)
-	}
-
-	// An empty directory left behind by an older ct would block the rename.
-	if !dirHasFiles(destDir) {
-		_ = os.Remove(destDir)
-	}
-	if err := os.Rename(tmpDir, destDir); err != nil {
-		if dirHasFiles(destDir) {
-			return nil // a concurrent ct run finished the same download first
-		}
-		return fmt.Errorf("installing %s into cache: %w", ref.GitURL(), err)
-	}
-	return nil
-}
-
 func dirHasFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) > 0
@@ -378,7 +392,7 @@ func (c *Cache) commitDir(ref *PackageRef, commit string) (string, error) {
 	if !commitRe.MatchString(commit) {
 		return "", fmt.Errorf("invalid commit %q for %s", commit, ref.Display())
 	}
-	return c.keyDir(ref, filepath.Join(ref.Host, ref.Owner, ref.Repo+"@"+commit))
+	return c.keyDir(ref, filepath.Join(ref.Host, ref.Owner, ref.repoDir()+"@"+commit))
 }
 
 func (c *Cache) fetcher() func(*PackageRef, string, string) (string, error) {
@@ -482,14 +496,26 @@ func (c *Cache) install(ref *PackageRef, fill func(tmp string) (string, error)) 
 	if dirHasFiles(dest) {
 		return nil
 	}
+	src := tmpDir
+	if ref.Dir != "" {
+		src = filepath.Join(tmpDir, filepath.FromSlash(ref.Dir))
+		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
+			return fmt.Errorf("directory %q not found in %s at %s", ref.Dir, ref.GitURL(), ref.GitRef())
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
 	_ = os.Remove(dest)
-	if err := os.Rename(tmpDir, dest); err != nil && !dirHasFiles(dest) {
+	if err := os.Rename(src, dest); err != nil && !dirHasFiles(dest) {
 		return fmt.Errorf("installing %s into cache: %w", ref.Display(), err)
 	}
 	return nil
+}
+
+// cloneOnly clones the package's ref into dir without reading the commit.
+func cloneOnly(ref *PackageRef, _, dir string) (string, error) {
+	return "", cloneFn(ref, dir)
 }
 
 // gitFetch is the git implementation of Cache.Fetcher.

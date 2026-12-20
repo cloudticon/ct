@@ -20,6 +20,42 @@ import { helper } from "./lib/helper.ts";                              // a file
 
 Relative imports stay inside their package. See [Rendering: imports stay inside the package](rendering.md#imports-stay-inside-the-package).
 
+## Packages in a directory of a repository
+
+One repository can hold many packages, each in its own directory (CRDs for several operators, say). Import a directory with its version after the directory path:
+
+```ts
+import { gateway } from "github.com/cloudticon/crds/gateway-api@v1.2.1";
+import { route } from "github.com/cloudticon/crds/gateway-api@v1.2.1/routes"; // sub-path inside the directory
+import { main } from "github.com/cloudticon/crds/gateway-api@main";           // a branch
+```
+
+- The form is `github.com/<owner>/<repo>/<dir...>@<version>[/<sub-path>]`. It works on `github.com`, `gitlab.com` and `bitbucket.org` only. Other hosts keep the rule above: everything before the `@` is the repository path.
+- A directory package needs a version. Without `@`, `github.com/o/r/dir` is the repository `o/r` with the sub-path `dir`.
+- The git ref is `<dir>/<version>` when the version is semver (`v1.2.1` is the tag `gateway-api/v1.2.1`, the convention of Go modules in a monorepo). Any other version, a branch or a commit, is used as written: `@main` is the branch `main`. Semver needs the leading `v`: `@1.2.1` is not semver, so it is the ref `1.2.1` (not `gateway-api/1.2.1`), and `ct lock` cannot order `1.2.1` against `1.3.0`. Tag and import `v1.2.1`.
+- The download is a shallow clone of the whole repository at that ref, and the download limits (2 minutes, 256 MiB) apply to that clone. Only `<dir>` is installed into the cache, and it is the package root: its imports cannot leave it (`import-outside-package`). The cache entry is `host/owner/repo/<dir>@<version>`.
+- If the directory does not exist at that ref, the import fails and names the directory and the ref; nothing is left in the cache.
+
+## One version per package
+
+A render loads one version of a package. If the project imports the same package at two versions, say `k8s@v1.33.2` through a factory package and `k8s@v1.35.0` from `main.ct`, an unlocked render fails and names each version with the package that imports it (`main package` for the project's own files):
+
+```
+Error: package github.com/cloudticon/k8s is imported at 2 versions: v1.33.2 (by github.com/cloudticon/k8s-factories@v0.4.0), v1.35.0 (by main package) [version-conflict]
+  hint: run `ct lock` to select one version for the whole project, or import the same version everywhere
+```
+
+`ct lock` resolves it by selecting the **highest semver version** requested anywhere in the import graph, like Go's minimal version selection. Requests made only by a version that was deselected still count, so a selection never goes down. Every requested URL is then pinned to the commit of the selected version, so all imports resolve to one copy (the `selected` field below).
+
+A branch is never unified with a tag, and two branches are never unified: `k8s@master` next to `k8s@v1.4.0`, or `@master` next to `@main`, is a `version-conflict` from `ct lock` too, naming who asked for each version:
+
+```
+Error: package github.com/cloudticon/k8s is imported at 2 versions that cannot be ordered: master (by github.com/cloudticon/k8s-factories@v0.4.0), v1.4.0 (by main package) [version-conflict]
+  hint: use one version of github.com/cloudticon/k8s everywhere: a branch and a tag are not compared
+```
+
+A version asked for only by a package version that `ct lock` did not select is shown as `(by a package version that was not selected: …)`. Import the same version everywhere. A version without the leading `v` (`1.2.1`) is not semver either: the hint then says that tags must start with `v`.
+
 ## `ct lock`: pin every package
 
 Without a lock, `@master` means "whatever master is when the cache was filled". That differs between your laptop, a colleague's and CI. `ct lock` fixes that:
@@ -59,7 +95,16 @@ It bundles `main.ct`, resolves every imported package, **including packages impo
 | `url` | the import as written, normalised to https |
 | `commit` | the commit the version resolved to when it was locked |
 | `hash` | a hash of the package's files: `sha256` over every regular file's path and content hash, sorted by path, `.git` left out. A symlink in a package is an error. |
+| `selected` | only when a package was requested at several versions: the version `ct lock` selected for it. The `url` keeps the version that was requested, the `commit` and `hash` are those of the selected one. Left out otherwise. |
 | `ct` | the ct version that wrote the lock |
+| `lockVersion` | the format of the file: `1` when no pin is `selected`, `2` when some pin is. A lock without selection stays `1`, byte for byte, so older ct versions keep reading it; they refuse a `2` lock (run that project with this ct or newer). ct reads both. |
+
+For example, a package that asks for `k8s@v1.33.2` while `main.ct` asks for `k8s@v1.35.0` gives two entries on the same commit:
+
+```json
+{ "url": "https://github.com/cloudticon/k8s@v1.33.2", "commit": "<commit of v1.35.0>", "hash": "sha256:…", "selected": "v1.35.0" },
+{ "url": "https://github.com/cloudticon/k8s@v1.35.0", "commit": "<commit of v1.35.0>", "hash": "sha256:…" }
+```
 
 Commit `ct.lock` next to `main.ct`. Packages are listed sorted by URL, so the file is stable and diffs are readable.
 
@@ -71,11 +116,13 @@ Commit `ct.lock` next to `main.ct`. Packages are listed sorted by URL, so the fi
 ct lock --update   # re-resolve every version: @master moves to today's master
 ```
 
+Running `ct lock` again without `--update` needs no network as long as the project requests exactly the same package URLs: the old pins and selections stay. If imports were added or removed, selection runs again from scratch, and pins are fresh only where a selection needs them. `--update` re-resolves everything.
+
 Run `--update` on purpose, in its own commit, and read the diff of `ct.lock`.
 
 ### What a lock changes in a render
 
-Once `ct.lock` exists, `ct template`, `ct check`, `ct apply`, `ct diff` and `ct dev` use the pinned commits and check each package's hash. A package whose files differ from the lock fails:
+Once `ct.lock` exists, `ct template`, `ct check`, `ct apply`, `ct diff`, `ct dev` (main.ct and dev.ct) and `ct types --dev` use the pinned commits and check each package's hash. A package whose files differ from the lock fails:
 
 ```
 Error: package github.com/cloudticon/k8s@master does not match ct.lock (hash sha256:…, pinned sha256:…) [package-hash-mismatch]
@@ -110,6 +157,8 @@ The version is part of the lock because a different ct can render the same sourc
 Vendoring copies the pinned packages into the repository, so a render needs no network, no cache and no git credentials. That is what you want in CI, in an air-gapped environment, and in a GitOps repository that renders packages from other organisations.
 
 `ct vendor` first checks that `ct.lock` pins exactly what `main.ct` imports (the same check as `--locked`, version included), then copies.
+
+`ct vendor` keeps one copy per selected version, `vendor/<host>/<owner>/<repo>[/<dir>]@<selected>`, even when several URLs were pinned to it. Vendored and `--offline` renders read from that copy.
 
 ### In place
 

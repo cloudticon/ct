@@ -119,3 +119,21 @@ func TestResolver_Unused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"https://github.com/x/unused@v1"}, r.Unused())
 }
+
+func TestResolver_VendoredSelectedPinUsesSelectedVersionDir(t *testing.T) {
+	c, _ := newCache(t)
+	project := t.TempDir()
+	vendored := filepath.Join(project, "vendor", "github.com", "o", "r@v1.2.0")
+	require.NoError(t, os.MkdirAll(vendored, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "vendor", lock.VendorMarker), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(vendored, "index.ts"), []byte("export const v = 1;"), 0o644))
+	hash, err := lock.HashDir(vendored)
+	require.NoError(t, err)
+	f := &lock.File{CT: "v1", Packages: []lock.Package{
+		{URL: "https://github.com/o/r@v1.0.0", Commit: "c", Hash: hash, Selected: "v1.2.0"},
+	}}
+
+	dir, err := lock.NewResolver(project, c, f, lock.Options{}).Resolve("https://github.com/o/r@v1.0.0")
+	require.NoError(t, err)
+	assert.Equal(t, vendored, dir)
+}

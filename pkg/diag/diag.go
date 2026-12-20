@@ -69,6 +69,9 @@ const (
 	CodeFieldConflict = "field-conflict"
 	// CodeReleaseLocked: another ct holds the release's Lease.
 	CodeReleaseLocked = "release-locked"
+	// CodeVersionConflict: one package is imported at versions that load
+	// from different directories; a render loads one version per package.
+	CodeVersionConflict = "version-conflict"
 )
 
 // Frame is a position in a .ct/.ts source file.

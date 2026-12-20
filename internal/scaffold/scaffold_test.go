@@ -198,7 +198,7 @@ func TestAgentsMd_ListsEveryDiagnosticCode(t *testing.T) {
 		"invalid-value", "missing-field", "namespace-not-found", "forbidden",
 		"invalid-input", "values", "unknown-values-key", "usage",
 		"memory-limit", "import-outside-package", "lock-mismatch",
-		"package-hash-mismatch", "ct-version-mismatch", "invalid-release",
+		"package-hash-mismatch", "ct-version-mismatch", "version-conflict", "invalid-release",
 		"secret-data", "empty-render", "not-owned", "field-conflict", "release-locked",
 	} {
 		assert.True(t, strings.Contains(agents, "`"+code+"`"), "AGENTS.md does not list %s", code)

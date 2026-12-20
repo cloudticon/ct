@@ -99,7 +99,8 @@ func (r *Resolver) resolve(url string) (string, error) {
 			return "", fail(diag.CodeLockMismatch, fmt.Sprintf("package %s is not pinned in %s", display, FileName),
 				"the project is vendored: add the import with `ct lock`, then `ct vendor`")
 		}
-		ref, err := cache.ParsePackageURL(url)
+		// A selected pin shares the vendored copy of its selected version.
+		ref, err := cache.ParsePackageURL(pin.ResolvedURL())
 		if err != nil {
 			return "", fail(diag.CodeImport, err.Error(), "")
 		}
@@ -115,7 +116,9 @@ func (r *Resolver) resolve(url string) (string, error) {
 		if r.cache == nil {
 			return "", fail(diag.CodeImport, fmt.Sprintf("package %s: no package cache", display), "set CT_CACHE_DIR")
 		}
-		dir, err := r.cache.ResolveCommit(url, pin.Commit, !r.opts.Offline)
+		// A selected pin holds its selected version's commit: fetch that
+		// version (an older tag need not reach the commit).
+		dir, err := r.cache.ResolveCommit(pin.ResolvedURL(), pin.Commit, !r.opts.Offline)
 		if err != nil {
 			hint := ""
 			if r.opts.Offline {
@@ -203,4 +206,32 @@ func displayURL(url string) string {
 		return url[len("https://"):]
 	}
 	return url
+}
+
+// ForProject returns the resolver of a render of the project in projectDir
+// that follows f (nil when the project has no lock) and opts, or nil when
+// nothing applies: no lock, no ct vendor directory, neither Locked nor
+// Offline. With nil, the bundler keeps resolving every import by its version.
+func ForProject(projectDir string, c *cache.Cache, f *File, opts Options) *Resolver {
+	r := NewResolver(projectDir, c, f, opts)
+	if f == nil && !opts.Locked && !opts.Offline && !r.Vendored() {
+		return nil
+	}
+	return r
+}
+
+// ProjectResolve returns the package resolution of a plain render of the
+// project in projectDir (no --locked, no --offline): by its ct.lock pins and
+// vendor directory, so a project `ct lock` selected one version for renders
+// the same everywhere. It returns nil when the project has neither.
+func ProjectResolve(projectDir string, c *cache.Cache) (func(url string) (string, error), error) {
+	f, err := Read(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	r := ForProject(projectDir, c, f, Options{})
+	if r == nil {
+		return nil, nil
+	}
+	return r.Resolve, nil
 }

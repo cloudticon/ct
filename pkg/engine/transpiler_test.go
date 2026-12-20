@@ -1,9 +1,11 @@
 package engine_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/cache"
@@ -638,4 +640,161 @@ func TestDisplayPath_Vendored(t *testing.T) {
 	assert.Equal(t, "github.com/o/r@v1/index.ts",
 		engine.DisplayPath(filepath.Join(base, "vendor", "github.com", "o", "r@v1", "index.ts"), base))
 	assert.Equal(t, "vendor/notes.ts", engine.DisplayPath(filepath.Join(base, "vendor", "notes.ts"), base))
+}
+
+func dirPackageCache(t *testing.T, gatewayV1 string) *cache.Cache {
+	t.Helper()
+	return &cache.Cache{
+		Dir: t.TempDir(),
+		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			// esbuild calls the fetcher on its own goroutines: no t.FailNow here.
+			assert.Equal(t, "gateway-api/v1.2.1", ref.GitRef())
+			for name, src := range map[string]string{
+				filepath.Join("gateway-api", "v1.ts"): gatewayV1,
+				filepath.Join("istio", "index.ts"):    `export const secret = "istio";`,
+			} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+					return "", err
+				}
+			}
+			return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
+		},
+	}
+}
+
+func TestBundle_DirPackage(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.2.1/v1"; console.log(httpRoute);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = dirPackageCache(t, `export const httpRoute = "HTTPRoute";`)
+	js, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.NoError(t, err)
+	assert.Contains(t, js, "HTTPRoute")
+}
+
+func TestBundle_DirPackageCannotImportSiblingDir(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { x } from "github.com/cloudticon/crds/gateway-api@v1.2.1/v1"; console.log(x);`)
+	tr := engine.NewTranspiler(dir)
+	c := dirPackageCache(t, `import { secret } from "../other@v1"; export const x = secret;`)
+	// A package installed next to the directory package in the cache: it exists, but is not part of it.
+	writeTS(t, filepath.Join(c.Dir, "github.com", "cloudticon", "crds", "other@v1"), "index.ts", `export const secret = "other";`)
+	tr.Cache = c
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.Error(t, err)
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeImportOutsidePackage, list[0].Code)
+}
+
+// versionedCache serves each package version from files[ref.Display()].
+func versionedCache(t *testing.T, files map[string]string) *cache.Cache {
+	t.Helper()
+	var mu sync.Mutex
+	commits := map[string]string{} // one distinct commit per version
+	return &cache.Cache{
+		Dir: t.TempDir(),
+		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			// esbuild calls the fetcher on its own goroutines: no t.FailNow here.
+			src, ok := files[ref.Display()]
+			if !ok {
+				t.Errorf("unexpected fetch of %s", ref.Display())
+				return "", fmt.Errorf("unexpected fetch of %s", ref.Display())
+			}
+			if err := os.WriteFile(filepath.Join(dir, "index.ts"), []byte(src), 0o644); err != nil {
+				return "", err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if commits[ref.Display()] == "" {
+				commits[ref.Display()] = strings.Repeat(string("abcdef0123456789"[len(commits)]), 40)
+			}
+			return commits[ref.Display()], nil
+		},
+	}
+}
+
+func TestBundle_VersionConflict(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { lib } from "github.com/o/lib@v1.0.0";
+import { kind } from "github.com/o/k8s@v1.35.0";
+console.log(lib, kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/lib@v1.0.0":  `import { kind } from "github.com/o/k8s@v1.33.2"; export const lib = kind;`,
+		"github.com/o/k8s@v1.33.2": `export const kind = "old";`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.Len(t, list, 1)
+	assert.Equal(t, diag.CodeVersionConflict, list[0].Code)
+	assert.Equal(t, "package github.com/o/k8s is imported at 2 versions: v1.33.2 (by github.com/o/lib@v1.0.0), v1.35.0 (by main package)", list[0].Message)
+}
+
+func TestBundle_SameVersionTwiceIsNoConflict(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { lib } from "github.com/o/lib@v1.0.0";
+import { kind } from "https://github.com/o/k8s@v1.35.0";
+console.log(lib, kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/lib@v1.0.0":  `import { kind } from "github.com/o/k8s@v1.35.0"; export const lib = kind;`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.NoError(t, err)
+}
+
+func TestBundle_ConflictRequestsResetPerBundle(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "a.ct", `import { kind } from "github.com/o/k8s@v1.33.2"; console.log(kind);`)
+	writeTS(t, dir, "b.ct", `import { kind } from "github.com/o/k8s@v1.35.0"; console.log(kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/k8s@v1.33.2": `export const kind = "old";`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "a.ct"))
+	require.NoError(t, err)
+	_, err = tr.Bundle(filepath.Join(dir, "b.ct"))
+	require.NoError(t, err)
+}
+
+func TestBundle_ConflictImporterIsStableWhenURLsShareADir(t *testing.T) {
+	dir := t.TempDir()
+	// lib@v1 and lib@v1.0.0 are pinned to one directory (one commit).
+	libDir := filepath.Join(t.TempDir(), "lib")
+	writeTS(t, libDir, "index.ts", `import { kind } from "github.com/o/k8s@v1.33.2"; export const lib = kind;`)
+	oldK8s, newK8s := filepath.Join(t.TempDir(), "k8s-old"), filepath.Join(t.TempDir(), "k8s-new")
+	writeTS(t, oldK8s, "index.ts", `export const kind = "old";`)
+	writeTS(t, newK8s, "index.ts", `export const kind = "new";`)
+	writeTS(t, dir, "main.ct", `import { lib as a } from "github.com/o/lib@v1.0.0";
+import { lib as b } from "github.com/o/lib@v1";
+import { kind } from "github.com/o/k8s@v1.35.0";
+console.log(a, b, kind);`)
+	dirs := map[string]string{
+		"https://github.com/o/lib@v1":      libDir,
+		"https://github.com/o/lib@v1.0.0":  libDir,
+		"https://github.com/o/k8s@v1.33.2": oldK8s,
+		"https://github.com/o/k8s@v1.35.0": newK8s,
+	}
+	tr := engine.NewTranspiler(dir)
+	tr.Resolve = func(url string) (string, error) {
+		if d, ok := dirs[url]; ok {
+			return d, nil
+		}
+		return "", fmt.Errorf("unexpected %s", url)
+	}
+	for range 30 {
+		_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+		var list diag.List
+		require.ErrorAs(t, err, &list)
+		require.Len(t, list, 1)
+		assert.Equal(t, "package github.com/o/k8s is imported at 2 versions: v1.33.2 (by github.com/o/lib@v1), v1.35.0 (by main package)", list[0].Message)
+	}
 }

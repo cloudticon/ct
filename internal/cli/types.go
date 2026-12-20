@@ -12,6 +12,7 @@ import (
 	"github.com/cloudticon/ct/pkg/cache"
 	"github.com/cloudticon/ct/pkg/dts"
 	"github.com/cloudticon/ct/pkg/engine"
+	"github.com/cloudticon/ct/pkg/lock"
 	"github.com/cloudticon/ct/pkg/packages"
 	"github.com/spf13/cobra"
 )
@@ -57,8 +58,17 @@ func runTypes(cmd *cobra.Command, dir string, opts typesOpts) error {
 		return fmt.Errorf("resolving directory: %w", err)
 	}
 
+	// A project with ct.lock or vendor/ resolves its packages by them, as
+	// ct template does: unlocked, a project whose lock selected one version
+	// of a package does not bundle, and dev.d.ts would lose its names.
+	c, _ := newPackageCache() // a vendored project needs no cache
+	resolve, err := lock.ProjectResolve(absDir, c)
+	if err != nil {
+		return err
+	}
+
 	if entryPoint := findEntryPoint(absDir); entryPoint != "" {
-		if err := resolveURLImports(entryPoint); err != nil {
+		if err := resolveURLImports(entryPoint, resolve); err != nil {
 			return fmt.Errorf("resolving imports: %w", err)
 		}
 	}
@@ -90,7 +100,7 @@ func runTypes(cmd *cobra.Command, dir string, opts typesOpts) error {
 	}
 
 	if opts.dev {
-		resourceNames := collectUniqueWorkloadNames(absDir)
+		resourceNames := renderWorkloadNames(absDir, resolve)
 		envKeys := collectEnvKeys(absDir)
 		if err := os.WriteFile(filepath.Join(outDir, "dev.d.ts"), []byte(dts.Dev(resourceNames, envKeys)), 0o644); err != nil {
 			return fmt.Errorf("writing dev.d.ts: %w", err)
@@ -111,7 +121,9 @@ func findEntryPoint(dir string) string {
 	return ""
 }
 
-func resolveURLImports(entryPath string) error {
+// resolveURLImports downloads the packages entryPath imports directly, with
+// resolve when set (ct.lock pins), else by version into the cache.
+func resolveURLImports(entryPath string, resolve func(url string) (string, error)) error {
 	imports, err := packages.ParseImports(entryPath)
 	if err != nil {
 		return err
@@ -122,7 +134,10 @@ func resolveURLImports(entryPath string) error {
 		if !ok {
 			continue
 		}
-		if _, err := cache.Resolve(rawURL); err != nil {
+		if resolve == nil {
+			resolve = cache.Resolve
+		}
+		if _, err := resolve(rawURL); err != nil {
 			return fmt.Errorf("resolving %s: %w", imp.Path, err)
 		}
 	}
@@ -132,10 +147,6 @@ func resolveURLImports(entryPath string) error {
 func projectHash(absPath string) string {
 	h := sha256.Sum256([]byte(absPath))
 	return hex.EncodeToString(h[:])[:12]
-}
-
-func collectUniqueWorkloadNames(dir string) []string {
-	return renderWorkloadNames(dir, nil)
 }
 
 // renderWorkloadNames renders the project in dir as ct dev does and returns

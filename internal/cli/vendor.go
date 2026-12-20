@@ -143,11 +143,20 @@ func lockedPackages(absDir, entry string, offline bool) ([]vendoredDep, []string
 		return nil, nil, err
 	}
 	var deps []vendoredDep
+	seen := map[string]bool{}
 	for url, dir := range r.Resolved() {
+		// Every pin of one selected version resolves to the same copy.
+		if pin := f.Find(url); pin != nil {
+			url = pin.ResolvedURL()
+		}
 		ref, err := cache.ParsePackageURL(url)
 		if err != nil {
 			return nil, nil, err
 		}
+		if seen[ref.CacheKey()] {
+			continue
+		}
+		seen[ref.CacheKey()] = true
 		deps = append(deps, vendoredDep{key: ref.CacheKey(), dir: dir})
 	}
 	sort.Slice(deps, func(i, j int) bool { return deps[i].key < deps[j].key })

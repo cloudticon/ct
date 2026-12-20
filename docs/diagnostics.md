@@ -46,6 +46,7 @@ Every error ct reports is a diagnostic with a **stable code**. Tools and coding 
 | `lock-mismatch` | `ct.lock` is missing or invalid, an import is not pinned, a pin is unused, or a vendored project lacks a package | `ct lock`, then `ct vendor` if you vendor |
 | `package-hash-mismatch` | a package's files differ from the hash in `ct.lock` | restore it (`ct vendor` again) or re-pin (`ct lock --update`) |
 | `ct-version-mismatch` | the running ct did not write `ct.lock` | install that ct, or run `ct lock` with this one |
+| `version-conflict` | one package is imported at two versions (for example `k8s@v1.33.2` by a package and `k8s@v1.35.0` by `main.ct`); a render loads one version per package | `ct lock` selects one version for the whole project, or import the same version everywhere |
 
 See [Packages, `ct.lock` and vendoring](packages.md).
 
@@ -86,4 +87,4 @@ See [`ct apply` and `ct delete`](apply.md).
 
 ## Codes added with the GitOps work
 
-`memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`. Tools that match on codes should handle them; `ct init` lists them in the generated `AGENTS.md`.
+`memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`. Directory packages added `version-conflict`. Tools that match on codes should handle them; `ct init` lists them in the generated `AGENTS.md`.

@@ -43,6 +43,9 @@ type Transpiler struct {
 	roots map[string]bool
 	// inputs are the real paths of the files the last Bundle loaded.
 	inputs map[string]bool
+	// requests are the package imports of the last Bundle, with Importer
+	// still the importing file's path (see bundleConflicts).
+	requests []packages.Request
 }
 
 // MarkFresh records that a package URL was already re-downloaded in this run
@@ -68,7 +71,9 @@ func NewTranspiler(projectDir string) *Transpiler {
 
 // Bundle bundles entryPoint and its imports into one IIFE script with an
 // inline source map, so runtime errors point at .ct lines. Failures are
-// returned as diag.List with file:line:column positions.
+// returned as diag.List with file:line:column positions. A bundle that
+// would load one package from two directories (two versions) fails with
+// version-conflict.
 func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	absEntry, err := filepath.Abs(entryPoint)
 	if err != nil {
@@ -79,6 +84,7 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 		baseDir = filepath.Dir(absEntry)
 	}
 	t.resetRoots()
+	t.resetRequests()
 	if t.Root != "" {
 		t.addRoot(t.Root)
 	} else {
@@ -93,7 +99,61 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	if len(result.OutputFiles) == 0 {
 		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
 	}
+	if conflicts := t.bundleConflicts(); len(conflicts) > 0 {
+		return "", conflicts
+	}
 	return string(result.OutputFiles[0].Contents), nil
+}
+
+// Requests returns the package imports of the last Bundle (also of one that
+// failed after resolving), sorted by URL, then importer: Importer is the
+// path of the importing file (packages.NameImporters names it).
+func (t *Transpiler) Requests() []packages.Request {
+	t.mu.Lock()
+	reqs := slices.Clone(t.requests)
+	t.mu.Unlock()
+	slices.SortFunc(reqs, func(a, b packages.Request) int {
+		if c := strings.Compare(a.URL, b.URL); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Importer, b.Importer)
+	})
+	return reqs
+}
+
+func (t *Transpiler) resetRequests() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.requests = nil
+}
+
+// recordRequest notes that importer (a file path) asked for url and got
+// pkgDir. Importers are named by package only after the build
+// (bundleConflicts): esbuild resolves in parallel, so the URLs that share a
+// directory are known only once every import is resolved.
+func (t *Transpiler) recordRequest(url, pkgDir, importer string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.requests = append(t.requests, packages.Request{URL: url, Dir: pkgDir, Importer: importer})
+}
+
+// bundleConflicts names each recorded importer by the package whose
+// directory holds it (the innermost one) or packages.MainPackage, and
+// returns the version conflicts. When several URLs resolved to one
+// directory, the package is named by the lowest of them (packages.CompareURLs),
+// so the names do not depend on the order esbuild resolved them in.
+func (t *Transpiler) bundleConflicts() diag.List {
+	t.mu.Lock()
+	reqs := slices.Clone(t.requests)
+	t.mu.Unlock()
+
+	dirURL := map[string]string{}
+	for _, r := range reqs {
+		if u, ok := dirURL[r.Dir]; !ok || packages.CompareURLs(r.URL, u) < 0 {
+			dirURL[r.Dir] = r.URL
+		}
+	}
+	return packages.Conflicts(packages.NameImporters(reqs, dirURL))
 }
 
 func (t *Transpiler) buildOptions(entry, baseDir string) api.BuildOptions {
@@ -214,6 +274,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
+					t.recordRequest(args.Path, pkgDir, args.Importer)
 					return api.OnResolveResult{
 						Path: ResolveFilePath(pkgDir, ""),
 					}, nil
@@ -244,6 +305,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
+					t.recordRequest(url, pkgDir, args.Importer)
 
 					return api.OnResolveResult{
 						Path: ResolveFilePath(pkgDir, subPath),
