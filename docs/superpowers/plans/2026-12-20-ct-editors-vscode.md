@@ -28,10 +28,7 @@
 6. **Untrusted workspace:** `capabilities.untrustedWorkspaces.supported = "limited"`. Colors work; the extension shows one info message explaining that IntelliSense needs trust (content mappers only run in trusted workspaces).
 7. **Several ct projects in one folder** work from day one (handled by the mapper, see its Decision 4).
 8. **TypeScript 7 is opt-in in VS Code** (`js/ts.experimental.useTsgo`). When a workspace has `.ct` files and TS 7 is off, the extension offers to turn it on for the workspace (one-click prompt, "Enable TypeScript 7" / "Not now"). The spike (Task 1) confirms that the setting works at workspace level; if it only works at user level, the prompt sets it there and says so.
-
-## Open questions (must be answered before Task 4)
-
-1. **Cursor / VSCodium (Open VSX):** publish there too? This only makes sense if `TypeScriptTeam.native-preview` is available on Open VSX (not checked).
+9. **Marketplace only, no Open VSX for now.** Checked 2026-12-20: `TypeScriptTeam.native-preview` is not on Open VSX (only unofficial copies such as `Nsttt.native-preview` 0.2026.3 and `kriya.tsgo`), so the dependency cannot be met there. Full support (IntelliSense, type errors) is in VS Code from the Marketplace. Cursor/VSCodium users who install the `.vsix` get colors only. Revisit when the official extension appears on Open VSX.
 
 ## Review Focus
 
@@ -78,6 +75,6 @@ Record results in `docs/spike-2026-12.md` in ct-editors.
 
 ### Task 4: Release and handover
 
-- [ ] Release workflow (tag `v*`): `vsce package`, publish to Marketplace as `cloudticon.cloudticon-ct`, and to Open VSX if the open question says so.
+- [ ] Release workflow (tag `v*`): `vsce package`, publish to Marketplace as `cloudticon.cloudticon-ct` (not Open VSX, Decision 9); attach the `.vsix` to the GitHub release.
 - [ ] README: requirements (VS Code, TypeScript 7.1 extension, ct ≥ the release with content-mapper, workspace trust), troubleshooting (each warning from Task 2).
 - [ ] After the first release, archive `cloudticon/ct-vscode` with a README pointer to ct-editors.
