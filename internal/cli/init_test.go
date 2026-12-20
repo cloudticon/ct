@@ -79,6 +79,6 @@ func TestInitCmd_ReportsFilesAndNextStep(t *testing.T) {
 	cmd.SetOut(buf)
 	require.NoError(t, cmd.Execute())
 
-	assert.Contains(t, buf.String(), "main.ct, values.json, AGENTS.md, CLAUDE.md")
+	assert.Contains(t, buf.String(), "main.ct, values.json, AGENTS.md, CLAUDE.md, .gitattributes")
 	assert.Contains(t, buf.String(), "Next: ct check "+dir)
 }

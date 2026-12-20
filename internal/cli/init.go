@@ -15,7 +15,7 @@ func newInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "init [dir]",
 		Short:   "Initialize a new ct project",
-		Long:    "Creates main.ct, values.json, AGENTS.md (instructions for AI coding agents) and CLAUDE.md (imports AGENTS.md) in the target directory. An existing main.ct or values.json is kept unless --force is given; an existing AGENTS.md or CLAUDE.md is always kept.",
+		Long:    "Creates main.ct, values.json, AGENTS.md (instructions for AI coding agents) CLAUDE.md (imports AGENTS.md) and .gitattributes (marks .ct as TypeScript) in the target directory. An existing main.ct or values.json is kept unless --force is given; an existing AGENTS.md, CLAUDE.md or .gitattributes is always kept.",
 		Example: "ct init my-app",
 		Args:    usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
