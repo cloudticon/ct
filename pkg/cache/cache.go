@@ -227,14 +227,14 @@ func (c *Cache) Resolve(rawURL string) (string, error) {
 		return pkgDir, nil
 	}
 
-	if c.Fetcher != nil {
-		err = c.install(ref, func(tmp string) (string, error) {
-			_, err := c.Fetcher(ref, "", tmp)
-			return pkgDir, err
-		})
-	} else {
-		err = download(ref, pkgDir)
+	fetch := c.Fetcher
+	if fetch == nil {
+		fetch = cloneOnly
 	}
+	err = c.install(ref, func(tmp string) (string, error) {
+		_, err := fetch(ref, "", tmp)
+		return pkgDir, err
+	})
 	if err != nil {
 		return "", fmt.Errorf("cannot download package %s: %w", ref.Display(), err)
 	}
@@ -381,40 +381,6 @@ func cloneFailureReason(ref *PackageRef, dir, out string, err error) string {
 	return strings.Join(strings.Fields(last), " ")
 }
 
-// download clones into a temporary sibling of destDir and renames it into
-// place, so an interrupted or failed clone never leaves a half-filled cache
-// entry that later runs would trust.
-func download(ref *PackageRef, destDir string) error {
-	parent := filepath.Dir(destDir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return fmt.Errorf("creating cache directory: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp(parent, ".download-*")
-	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	if err := cloneFn(ref, tmpDir); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(filepath.Join(tmpDir, ".git")); err != nil {
-		return fmt.Errorf("removing .git: %w", err)
-	}
-
-	// An empty directory left behind by an older ct would block the rename.
-	if !dirHasFiles(destDir) {
-		_ = os.Remove(destDir)
-	}
-	if err := os.Rename(tmpDir, destDir); err != nil {
-		if dirHasFiles(destDir) {
-			return nil // a concurrent ct run finished the same download first
-		}
-		return fmt.Errorf("installing %s into cache: %w", ref.GitURL(), err)
-	}
-	return nil
-}
-
 func dirHasFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) > 0
@@ -530,14 +496,26 @@ func (c *Cache) install(ref *PackageRef, fill func(tmp string) (string, error)) 
 	if dirHasFiles(dest) {
 		return nil
 	}
+	src := tmpDir
+	if ref.Dir != "" {
+		src = filepath.Join(tmpDir, filepath.FromSlash(ref.Dir))
+		if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
+			return fmt.Errorf("directory %q not found in %s at %s", ref.Dir, ref.GitURL(), ref.GitRef())
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
 	_ = os.Remove(dest)
-	if err := os.Rename(tmpDir, dest); err != nil && !dirHasFiles(dest) {
+	if err := os.Rename(src, dest); err != nil && !dirHasFiles(dest) {
 		return fmt.Errorf("installing %s into cache: %w", ref.Display(), err)
 	}
 	return nil
+}
+
+// cloneOnly clones the package's ref into dir without reading the commit.
+func cloneOnly(ref *PackageRef, _, dir string) (string, error) {
+	return "", cloneFn(ref, dir)
 }
 
 // gitFetch is the git implementation of Cache.Fetcher.
