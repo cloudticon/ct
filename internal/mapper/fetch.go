@@ -89,6 +89,7 @@ func (s *server) finishFetch(r fetchResult) {
 	st.finishedAt = s.now()
 	st.finishedPrint = s.watchedFingerprint()
 	_ = s.touchStamp()
+	s.scheduleRetouch()
 }
 
 // missingDiagnostic starts or joins the download of a missing package and

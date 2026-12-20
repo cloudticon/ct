@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Every commit: `test -z "$(gofmt -l .)"`, `go vet ./...`, `go test -race ./...`, `go build -ldflags="-s -w" -o ct ./cmd/ct` then `rm ct`.
-- The binary stays static and Node-free. Go tests need neither Node nor TypeScript; the end-to-end check against real `tsc` lives in the ct-editors repository.
+- The binary stays static and Node-free. Go tests need neither Node nor TypeScript; the end-to-end check against real `tsc` lives in `cloudticon/editors`.
 - Mapper output is deterministic: same file, same values and same cache state give byte-identical `transform` results (sorted keys, no maps iterated unsorted).
 - No new codes in `pkg/diag/diag.go`. Mapper diagnostics are protocol diagnostics (`code` integers in the 99xxx range below), not ct diagnostics.
 - Every CLI change updates `README.md`.
@@ -27,7 +27,7 @@
 4. **Project of a file** = the nearest ancestor directory (the file's own directory included) that contains `main.ct` or `dev.ct`. Values come from `engine.DetectValuesFile(projectDir)` only (base layer; `-f` overlays may not add keys anyway, `unknown-values-key`). A file with no project (e.g. inside the package cache) gets `declare const Values: Readonly<Record<string, unknown>>;`. ↺
 5. **Resolution follows render:** a project with `vendor/` (ct's marker) or `ct.lock` resolves through `lock.Resolver` with `Offline: true`; otherwise `cache.Lookup`. The mapper never blocks a `transform` on the network.
 6. **Missing packages download in the background** (one goroutine per URL, deduplicated). While a download runs, the import carries diagnostic 99001 `downloading <pkg>…`. A failure carries 99002 with the error text and is retried on the next `openProject`. ↺
-7. **Refresh via a stamp file:** the manifest declares `dynamicConfig: true`. `openProject` returns `watchedFiles` = the stamp plus every values file of the projects seen so far, and `configIdentity` = a sha256 over the stamp mtime and those files' contents. The mapper touches the stamp when a download finishes and when the set of watched values files grows. Stamp path: `filepath.Join(os.TempDir(), fmt.Sprintf("ct-content-mapper-%d.stamp", os.Getpid()))`, removed on exit. ↺
+7. **Refresh via a stamp file:** the manifest declares `dynamicConfig: true`. `openProject` returns `watchedFiles` = the stamp plus every values file of the projects seen so far, and `configIdentity` = a sha256 over the stamp mtime and those files' contents. The mapper touches the stamp when a download finishes and when the set of watched values files grows. A download can finish before TypeScript watches the stamp, which loses that touch, so after a download's touch the mapper touches the stamp again after 1, 2, 4, 8 and 16 s until an `openProject` arrives (re-touches never start downloads). Stamp path: `filepath.Join(os.TempDir(), fmt.Sprintf("ct-content-mapper-%d.stamp", os.Getpid()))`, removed on exit; at start the mapper removes such stamps whose pid is not a live process (left by a killed mapper). ↺
 8. **`operator.ct` is out of scope** (operator globals are not working yet). `.ts` files inside a ct project are not content-mapped and do not see `Values` (known limitation, documented).
 9. **`ct init` writes `.gitattributes`** with `*.ct linguist-language=TypeScript` (optional file, never overwritten, like `AGENTS.md`). This repository gets the same line, for `internal/cli/testdata`.
 
