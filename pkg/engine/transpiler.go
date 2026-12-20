@@ -215,7 +215,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 					}
 					t.addRoot(pkgDir)
 					return api.OnResolveResult{
-						Path: resolveFilePath(pkgDir, ""),
+						Path: ResolveFilePath(pkgDir, ""),
 					}, nil
 				})
 
@@ -246,7 +246,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 					t.addRoot(pkgDir)
 
 					return api.OnResolveResult{
-						Path: resolveFilePath(pkgDir, subPath),
+						Path: ResolveFilePath(pkgDir, subPath),
 					}, nil
 				})
 		},
@@ -276,7 +276,11 @@ func (t *Transpiler) packageCache() (*cache.Cache, error) {
 
 var entryExtensions = [...]string{".ts", ".ct"}
 
-func resolveFilePath(pkgDir, subPath string) string {
+// ResolveFilePath returns the file an import of subPath inside pkgDir loads:
+// subPath.ts, subPath.ct, subPath/index.ts, subPath/index.ct, the first that
+// exists (pkgDir/index.* when subPath is ""). When none exists it returns
+// the index.ts path, which the bundler then reports as missing.
+func ResolveFilePath(pkgDir, subPath string) string {
 	if subPath == "" {
 		return resolveIndex(pkgDir)
 	}
