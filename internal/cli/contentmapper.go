@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/cloudticon/ct/internal/mapper"
 	"github.com/cloudticon/ct/pkg/cache"
@@ -33,15 +35,26 @@ func newContentMapperCmd() *cobra.Command {
 				fmt.Fprintln(os.Stderr, "ct content-mapper:", err)
 				c = nil
 			}
-			return mapper.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), mapper.Options{
+			// The editor may stop ct with a signal: Serve must still return
+			// and remove its stamp file.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return mapper.Serve(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), mapper.Options{
 				Cache:       c,
-				RenderNames: collectUniqueWorkloadNames,
+				RenderNames: contentMapperRenderNames,
 			})
 		},
 	}
 
 	cmd.Flags().BoolVar(&probe, "probe", false, "print the content mapper protocol version and exit")
 	return cmd
+}
+
+// contentMapperRenderNames renders the workload names for dev.ct with the
+// mapper's offline resolve: it never downloads, and a package missing
+// offline gives no names.
+func contentMapperRenderNames(dir string, resolve func(url string) (string, error)) []string {
+	return renderWorkloadNames(dir, resolve)
 }
 
 func init() {

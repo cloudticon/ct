@@ -34,8 +34,11 @@ type Options struct {
 	// Serve creates it and removes it on return. "" means DefaultStampPath.
 	StampPath string
 	// RenderNames returns the workload names of the project in projectDir,
-	// for the CtResource type of dev.ct. nil leaves the type empty.
-	RenderNames func(projectDir string) []string
+	// for the CtResource type of dev.ct. nil leaves the type empty. It must
+	// resolve every package through resolve, which never downloads and
+	// fails for a package not available offline; Serve downloads those in
+	// the background and asks again once they arrive.
+	RenderNames func(projectDir string, resolve func(url string) (string, error)) []string
 	// Now is the clock, for retrying failed downloads; nil means time.Now.
 	Now func() time.Time
 }
@@ -60,11 +63,15 @@ type server struct {
 	out     io.Writer
 
 	// The fields below belong to the serve loop.
-	handles  map[string]bool
 	projects map[string]*loadedProject // by project dir, until openProject
 	watched  map[string]bool           // watched files besides the stamp
 	fetches  map[fetchKey]*fetchState
-	stampAt  time.Time // mtime last given to the stamp
+	// owners maps a package directory to the dir of the first project
+	// whose import resolved to it. Package directories of one version or
+	// commit do not change, so this outlives openProject.
+	owners   map[string]string
+	names    map[string]namesEntry // by project dir, across openProject
+	stampAt  time.Time             // mtime last given to the stamp
 	stampGen int
 
 	results chan fetchResult
@@ -86,10 +93,11 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		opts:     opts,
 		stamp:    opts.StampPath,
 		out:      out,
-		handles:  map[string]bool{},
 		projects: map[string]*loadedProject{},
 		watched:  map[string]bool{},
 		fetches:  map[fetchKey]*fetchState{},
+		owners:   map[string]string{},
+		names:    map[string]namesEntry{},
 		results:  make(chan fetchResult),
 		done:     make(chan struct{}),
 	}
@@ -176,7 +184,7 @@ func (s *server) dispatch(req Request) (any, *ResponseError) {
 		if err := decodeParams(req.Params, &p); err != nil {
 			return nil, err
 		}
-		delete(s.handles, p.ProjectHandle)
+		// Nothing is kept per handle: openProject starts afresh.
 		return nil, nil
 	case "transform":
 		var p TransformParams
@@ -201,7 +209,6 @@ func decodeParams(raw json.RawMessage, v any) *ResponseError {
 // openProject starts afresh: projects load again (ct.lock, vendor/ and
 // values changes are seen) and failed downloads are retried.
 func (s *server) openProject(p OpenProjectParams) OpenProjectResult {
-	s.handles[p.ProjectHandle] = true
 	s.projects = map[string]*loadedProject{}
 	s.retryFetches()
 	files := []string{s.stamp}
@@ -269,9 +276,7 @@ func (s *server) transform(params TransformParams) TransformResult {
 		} else {
 			p = lp.p
 			if filepath.Base(file) == "dev.ct" && !lp.named {
-				if s.opts.RenderNames != nil {
-					p.ResourceNames = s.opts.RenderNames(dir)
-				}
+				p.ResourceNames = s.resourceNames(p)
 				lp.named = true
 			}
 		}
@@ -283,6 +288,13 @@ func (s *server) transform(params TransformParams) TransformResult {
 		prelude, _ = Prelude(file, nil)
 	}
 
+	// Imports resolve, and missing packages download, through the file's
+	// project or, for a file inside a package, the project that imported
+	// the package, as render does; otherwise through the cache by version.
+	rp := p
+	if !inProject {
+		rp = s.owningProject(file)
+	}
 	fetchDir := ""
 	resolve := func(url string) (string, bool) {
 		if s.opts.Cache == nil {
@@ -290,15 +302,22 @@ func (s *server) transform(params TransformParams) TransformResult {
 		}
 		return s.opts.Cache.Lookup(url)
 	}
-	if p != nil {
-		fetchDir, resolve = p.Dir, p.Resolve
+	if rp != nil {
+		fetchDir = rp.Dir
+		resolve = func(url string) (string, bool) {
+			pkgDir, ok := rp.Resolve(url)
+			if ok {
+				s.rememberOwner(pkgDir, rp.Dir)
+			}
+			return pkgDir, ok
+		}
 	}
 	text, segs, missing := Rewrite(file, []byte(params.Content), resolve)
 	// A project that cannot load would not render either: its 99003
 	// diagnostic explains, and its missing packages are not downloaded.
 	if !loadFailed {
 		for _, m := range missing {
-			diags = append(diags, s.missingDiagnostic(fetchDir, p, m))
+			diags = append(diags, s.missingDiagnostic(fetchDir, rp, m))
 		}
 	}
 

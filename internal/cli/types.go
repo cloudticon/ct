@@ -135,12 +135,20 @@ func projectHash(absPath string) string {
 }
 
 func collectUniqueWorkloadNames(dir string) []string {
+	return renderWorkloadNames(dir, nil)
+}
+
+// renderWorkloadNames renders the project in dir as ct dev does and returns
+// its unique workload names, nil when it does not render. resolve, when set,
+// maps every package URL to its directory instead of the package cache.
+func renderWorkloadNames(dir string, resolve func(url string) (string, error)) []string {
 	entryPoint := filepath.Join(dir, "main.ct")
 	if _, err := os.Stat(entryPoint); err != nil {
 		return nil
 	}
 
 	tr := engine.NewTranspiler(dir)
+	tr.Resolve = resolve
 	js, err := tr.Bundle(entryPoint)
 	if err != nil {
 		return nil

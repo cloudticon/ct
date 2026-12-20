@@ -106,12 +106,16 @@ func (p *Project) Resolve(url string) (dir string, ok bool) {
 
 // Download fetches the package at url into the cache so that Resolve finds
 // it: the pinned commit in a project with ct.lock, the version otherwise. A
-// vendored project never downloads. Safe for concurrent calls.
+// vendored project never downloads; its error says what to run, and names
+// the package. Safe for concurrent calls.
 func (p *Project) Download(url string) error {
 	if p.vendored {
 		ref, err := cache.ParsePackageURL(url)
 		if err != nil {
 			return err
+		}
+		if p.lockFile.Find(url) == nil {
+			return fmt.Errorf("%s is not pinned in ct.lock: run ct lock, then ct vendor", ref.Display())
 		}
 		return fmt.Errorf("%s is not vendored: run ct vendor", ref.Display())
 	}

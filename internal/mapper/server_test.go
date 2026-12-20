@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/cloudticon/ct/internal/mapper"
+	"github.com/cloudticon/ct/pkg/cache"
+	"github.com/cloudticon/ct/pkg/lock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -442,7 +444,7 @@ func TestServer_DevCtGetsResourceNames(t *testing.T) {
 	c, _ := newCache(t)
 	var mu sync.Mutex
 	var asked []string
-	cl := startServer(t, mapper.Options{Cache: c, RenderNames: func(dir string) []string {
+	cl := startServer(t, mapper.Options{Cache: c, RenderNames: func(dir string, _ func(string) (string, error)) []string {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, dir)
@@ -450,15 +452,179 @@ func TestServer_DevCtGetsResourceNames(t *testing.T) {
 	}})
 	dir := newProject(t)
 	writeFile(t, filepath.Join(dir, "dev.ct"), "")
+	values := filepath.Join(dir, "values.json")
+	writeFile(t, values, `{"a": 1}`)
+	renders := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(asked)
+	}
 
 	main := cl.transform(filepath.Join(dir, "main.ct"), "")
 	assert.NotContains(t, main.Text, "CtResource")
 	dev := cl.transform(filepath.Join(dir, "dev.ct"), "dev({});\n")
 	assert.Contains(t, dev.Text, `type CtResource = "api" | "web";`)
 	cl.transform(filepath.Join(dir, "dev.ct"), "dev({});\n")
+	assert.Equal(t, 1, renders(), "once per loaded project")
+
+	// Reopening for a stamp touch alone does not render again.
+	cl.open("p1")
+	cl.open("p2")
+	dev = cl.transform(filepath.Join(dir, "dev.ct"), "dev({});\n")
+	assert.Contains(t, dev.Text, `type CtResource = "api" | "web";`)
+	assert.Equal(t, 1, renders(), "names reused while the configuration is unchanged")
+
+	writeFile(t, values, `{"a": 2}`)
+	cl.open("p1")
+	cl.transform(filepath.Join(dir, "dev.ct"), "dev({});\n")
+	assert.Equal(t, 2, renders(), "a values change renders again")
+
+	writeFile(t, filepath.Join(dir, "main.ct"), "// changed\n")
+	cl.open("p1")
+	cl.transform(filepath.Join(dir, "dev.ct"), "dev({});\n")
+	assert.Equal(t, 3, renders(), "a main.ct change renders again")
 	mu.Lock()
-	assert.Equal(t, []string{dir}, asked, "once per loaded project")
+	assert.Equal(t, []string{dir, dir, dir}, asked)
 	mu.Unlock()
+}
+
+func TestServer_RenderNamesNeverDownloadsInTransform(t *testing.T) {
+	c, _ := newCache(t)
+	started := make(chan string, 10)
+	block := make(chan struct{})
+	var renders atomic.Int32
+	var resolveErr atomic.Value
+	cl := startServer(t, mapper.Options{
+		Cache: c,
+		// A download that never ends: a transform waiting for it hangs.
+		Fetch: func(_ *mapper.Project, url string) error {
+			started <- url
+			<-block
+			return errors.New("stopped")
+		},
+		RenderNames: func(_ string, resolve func(string) (string, error)) []string {
+			renders.Add(1)
+			if _, err := resolve(pkgURL); err != nil {
+				resolveErr.Store(err.Error())
+				return nil
+			}
+			return []string{"web"}
+		},
+	})
+	t.Cleanup(func() { close(block) })
+	dir := newProject(t)
+	devFile := filepath.Join(dir, "dev.ct")
+	writeFile(t, devFile, "")
+
+	// transform fails the test instead of hanging when the server waits.
+	transform := func() mapper.TransformResult {
+		t.Helper()
+		done := make(chan mapper.TransformResult, 1)
+		go func() { done <- cl.transform(devFile, "dev({});\n") }()
+		select {
+		case res := <-done:
+			return res
+		case <-time.After(10 * time.Second):
+			t.Fatal("transform waited for a download")
+			return mapper.TransformResult{}
+		}
+	}
+
+	res := transform()
+	assert.NotContains(t, res.Text, "type CtResource = \"web\"")
+	assert.NotNil(t, resolveErr.Load(), "a package missing offline is an error, not a download")
+	select {
+	case url := <-started:
+		assert.Equal(t, pkgURL, url, "the missing package downloads in the background")
+	case <-time.After(10 * time.Second):
+		t.Fatal("no background download for the missing package")
+	}
+
+	// Names that missed a package are not kept: the next open renders again,
+	// and the running download is joined, not started twice.
+	cl.open("p1")
+	transform()
+	assert.Equal(t, int32(2), renders.Load())
+	assert.Empty(t, started, "one download per package")
+}
+
+func TestServer_PackageFileResolvesThroughOwningProjectLock(t *testing.T) {
+	// Package a imports package b at @master; the project pins both.
+	const (
+		aURL = "https://github.com/o/a@v1"
+		bURL = "https://github.com/o/b@master"
+	)
+	var mu sync.Mutex
+	var fetched []string
+	c := &cache.Cache{Dir: t.TempDir(), Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+		mu.Lock()
+		fetched = append(fetched, ref.Repo+"@"+commit)
+		mu.Unlock()
+		content := "export const b = 1;\n"
+		if ref.Repo == "a" {
+			content = "import { b } from \"github.com/o/b@master\";\nexport const a = b;\n"
+		}
+		if commit == "" {
+			commit = commitC
+		}
+		return commit, os.WriteFile(filepath.Join(dir, "index.ct"), []byte(content), 0o644)
+	}}
+	dir := newProject(t)
+	lf := &lock.File{CT: "v1"}
+	pkgDirs := map[string]string{}
+	for _, url := range []string{aURL, bURL} {
+		pkgDir, commit, err := c.Fetch(url)
+		require.NoError(t, err)
+		hash, err := lock.HashDir(pkgDir)
+		require.NoError(t, err)
+		lf.Packages = append(lf.Packages, lock.Package{URL: url, Commit: commit, Hash: hash})
+		pkgDirs[url] = pkgDir
+	}
+	require.NoError(t, lf.Write(dir))
+	// b@master is cached, b's pinned commit is not.
+	require.NoError(t, os.RemoveAll(pkgDirs[bURL]))
+	masterDir, err := c.Resolve(bURL)
+	require.NoError(t, err)
+	mu.Lock()
+	fetched = nil
+	mu.Unlock()
+
+	var fetchedFor []string
+	cl := startServer(t, mapper.Options{Cache: c, Fetch: func(p *mapper.Project, url string) error {
+		mu.Lock()
+		if p == nil {
+			fetchedFor = append(fetchedFor, "<none> "+url)
+		} else {
+			fetchedFor = append(fetchedFor, p.Dir+" "+url)
+		}
+		mu.Unlock()
+		if p == nil {
+			return errors.New("no project")
+		}
+		return p.Download(url)
+	}})
+	cl.open("p1")
+
+	res := cl.transform(filepath.Join(dir, "main.ct"), "import { a } from \"github.com/o/a@v1\";\n")
+	require.Empty(t, res.Diagnostics)
+
+	aFile := filepath.Join(pkgDirs[aURL], "index.ct")
+	aContent := "import { b } from \"github.com/o/b@master\";\nexport const a = b;\n"
+	before := modTime(t, cl.stamp)
+	res = cl.transform(aFile, aContent)
+	require.Len(t, res.Diagnostics, 1, res.Text)
+	assert.Equal(t, 99001, res.Diagnostics[0].Code)
+	assert.NotContains(t, res.Text, filepath.ToSlash(masterDir))
+	waitStampAfter(t, cl.stamp, before)
+
+	res = cl.transform(aFile, aContent)
+	assert.Empty(t, res.Diagnostics)
+	assert.Contains(t, res.Text, `from "`+filepath.ToSlash(filepath.Join(pkgDirs[bURL], "index.ct"))+`";`)
+	assert.Contains(t, res.Text, "declare const Values: Readonly<Record<string, unknown>>;", "a package file does not see the project's values")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{dir + " " + bURL}, fetchedFor, "downloaded for the owning project")
+	assert.Equal(t, []string{"b@" + commitC}, fetched, "the pinned commit, not @master")
 }
 
 func TestServer_ProtocolErrorsAndNotifications(t *testing.T) {
@@ -560,4 +726,32 @@ func TestServer_InvalidLockReportedAndWatched(t *testing.T) {
 	assert.True(t, strings.HasPrefix(res.Diagnostics[0].MessageText, dir+": "), res.Diagnostics[0].MessageText)
 	assert.Contains(t, res.Text, "declare const Values: Readonly<Record<string, unknown>>;")
 	assert.Contains(t, cl.open("p1").WatchedFiles, lockFile)
+}
+
+func TestServer_VendoredDownloadFailureMessage(t *testing.T) {
+	c, _ := newCache(t)
+	cl := startServer(t, mapper.Options{Cache: c})
+	dir := newProject(t)
+	lockProject(t, dir, c)
+	writeFile(t, filepath.Join(dir, lock.VendorDir, lock.VendorMarker), "")
+	file := filepath.Join(dir, "main.ct")
+	content := "import \"" + pkgURL + "\";\nimport \"https://github.com/o/other@v1\";\n"
+
+	cl.open("p1")
+	before := modTime(t, cl.stamp)
+	cl.transform(file, content)
+	waitStampAfter(t, cl.stamp, before)
+	// Both downloads fail at once; wait until neither is running.
+	var res mapper.TransformResult
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		res = cl.transform(file, content)
+		if len(res.Diagnostics) == 2 && res.Diagnostics[0].Code == 99002 && res.Diagnostics[1].Code == 99002 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Len(t, res.Diagnostics, 2)
+	assert.Equal(t, "github.com/o/r@v1 is not vendored: run ct vendor", res.Diagnostics[0].MessageText)
+	assert.Equal(t, "github.com/o/other@v1 is not pinned in ct.lock: run ct lock, then ct vendor", res.Diagnostics[1].MessageText)
 }

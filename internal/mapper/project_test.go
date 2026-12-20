@@ -317,3 +317,22 @@ func TestPrelude_NoProject(t *testing.T) {
 	assert.Contains(t, s, "declare const Release:")
 	assert.NotContains(t, s, "declare function dev")
 }
+
+func TestDownload_VendoredUnpinned(t *testing.T) {
+	c, f := newCache(t)
+	locked := newProject(t)
+	lockProject(t, locked, c)
+	writeFile(t, filepath.Join(locked, lock.VendorDir, lock.VendorMarker), "")
+	unlocked := newProject(t) // vendored without a ct.lock
+	writeFile(t, filepath.Join(unlocked, lock.VendorDir, lock.VendorMarker), "")
+	f.calls = nil
+
+	for _, dir := range []string{locked, unlocked} {
+		p, err := mapper.LoadProject(dir, c)
+		require.NoError(t, err)
+		err = p.Download("https://github.com/o/other@v1")
+		require.Error(t, err)
+		assert.Equal(t, "github.com/o/other@v1 is not pinned in ct.lock: run ct lock, then ct vendor", err.Error())
+	}
+	assert.Empty(t, f.calls)
+}

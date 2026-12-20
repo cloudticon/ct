@@ -568,14 +568,15 @@ ct dev --delete               # remove the dev release and exit
 
 ## IDE support
 
-Editor support for `.ct` files comes from two parts: the ct VS Code extension and TypeScript 7.1, whose language service reads `.ct` files through a content mapper. The extension starts the mapper as `ct content-mapper` (a hidden command that speaks stdio; you do not run it by hand), so install a recent `ct` and keep it on your `PATH`. With it you get imports of packages and of other `.ct` files without an extension, typed `Values` and `Release`, `dev.ct` globals only in `dev.ct`, hover, completion and go-to-definition into cached packages. A package that is not in the cache yet is downloaded in the background and the editor picks it up without a reload.
+Editor support for `.ct` files comes from two parts: the upcoming ct VS Code extension (being built in `cloudticon/ct-editors`, not published yet) and TypeScript 7.1, whose language service reads `.ct` files through a content mapper. The extension will start the mapper as `ct content-mapper` (a hidden command that speaks stdio; you do not run it by hand), so install a recent `ct` and keep it on your `PATH`. With it you get imports of packages and of other `.ct` files without an extension, typed `Values` and `Release`, `dev.ct` globals only in `dev.ct`, hover, completion and go-to-definition into cached packages. A package that is not in the cache yet is downloaded in the background and the editor picks it up without a reload.
 
-The mapper runs `ct` code paths on files in your workspace, so the extension needs a **trusted workspace** in VS Code.
+The mapper runs `ct` code paths on files in your workspace, so the extension will need a **trusted workspace** in VS Code.
 
 Known limitations:
 
 - `.ts` files inside a ct project are not mapped and do not see `Values`.
 - `operator.ct` is not supported.
+- The resource names offered in `dev.ct` come from rendering `main.ct` offline. After you edit `main.ct` they update the next time the editor reloads the project, for example after a values file changes.
 
 `ct types` still works for editors without the mapper:
 

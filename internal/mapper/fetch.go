@@ -107,6 +107,9 @@ func (s *server) missingDiagnostic(dir string, p *Project, m Missing) Diagnostic
 		fallthrough
 	case st.running:
 		d.Code, d.MessageText = codeDownloading, "downloading "+pkg+"\u2026"
+	case st.err != nil && p != nil && p.vendored:
+		// Nothing was downloaded; the error names the package and the fix.
+		d.Code, d.MessageText = codeDownloadFailed, st.err.Error()
 	case st.err != nil:
 		d.Code, d.MessageText = codeDownloadFailed, fmt.Sprintf("cannot download %s: %v", pkg, st.err)
 	default:
