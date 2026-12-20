@@ -3,6 +3,9 @@ package engine_test
 import (
 	"sort"
 	"testing"
+	"time"
+
+	"github.com/cloudticon/ct/pkg/diag"
 
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/dop251/goja"
@@ -86,4 +89,32 @@ func TestRender_RandomIsSeeded(t *testing.T) {
 	first := renderData(t, js)["r"]
 	second := renderData(t, js)["r"]
 	assert.Equal(t, first, second)
+}
+
+func TestRender_DefaultTimeout(t *testing.T) {
+	old := engine.DefaultTimeout
+	engine.DefaultTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { engine.DefaultTimeout = old })
+
+	_, err := engine.Render(engine.ExecuteOpts{JSCode: `for (;;) {}`})
+	requireCode(t, err, diag.CodeTimeout)
+}
+
+func TestRender_MemoryLimit(t *testing.T) {
+	start := time.Now()
+	_, err := engine.Render(engine.ExecuteOpts{
+		JSCode:      `const a = []; for (let i = 0; ; i++) { a.push("x".repeat(1024) + i); }`,
+		MemoryLimit: 64 << 20,
+		Timeout:     30 * time.Second,
+	})
+	requireCode(t, err, diag.CodeMemoryLimit)
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
+
+func requireCode(t *testing.T, err error, code string) {
+	t.Helper()
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.NotEmpty(t, list)
+	assert.Equal(t, code, list[0].Code, list.Error())
 }

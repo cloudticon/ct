@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"reflect"
+	"runtime/metrics"
 	"strings"
 	"time"
 
@@ -25,12 +26,22 @@ type ExecuteOpts struct {
 	// shown relative to it.
 	SourceDir string
 	// Timeout aborts scripts that run longer, e.g. an endless loop. Zero
-	// means no limit.
+	// means DefaultTimeout, a negative value no limit.
 	Timeout time.Duration
+	// MemoryLimit aborts a render whose heap grows by more than this many
+	// bytes. Zero means DefaultMemoryLimit.
+	MemoryLimit uint64
 	// Now is the clock scripts see through Date; nil means FixedTime, so the
 	// same input always renders the same bytes.
 	Now func() time.Time
 }
+
+// Engine-level limits, so a library caller that sets none still cannot hang
+// or exhaust the process with a runaway script.
+var (
+	DefaultTimeout            = time.Minute
+	DefaultMemoryLimit uint64 = 1 << 30
+)
 
 // FixedTime is what Date.now() and new Date() return during a render.
 var FixedTime = time.Unix(0, 0).UTC()
@@ -87,10 +98,20 @@ func Render(opts ExecuteOpts) (*Result, error) {
 		return nil, diag.Errorf(diag.CodeSyntax, "compiling bundle: %v", err)
 	}
 
-	if opts.Timeout > 0 {
-		timer := time.AfterFunc(opts.Timeout, func() { vm.Interrupt(opts.Timeout) })
+	timeout := opts.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	if timeout > 0 {
+		timer := time.AfterFunc(timeout, func() { vm.Interrupt(timeout) })
 		defer timer.Stop()
 	}
+	memLimit := opts.MemoryLimit
+	if memLimit == 0 {
+		memLimit = DefaultMemoryLimit
+	}
+	stopWatch := watchMemory(vm, memLimit)
+	defer stopWatch()
 
 	if _, err := vm.RunProgram(prg); err != nil {
 		return nil, runtimeDiagnostics(err, opts.SourceDir)
@@ -256,6 +277,9 @@ func isProjectPath(p string) bool {
 func runtimeDiagnostics(err error, sourceDir string) error {
 	var interrupted *goja.InterruptedError
 	if errors.As(err, &interrupted) {
+		if _, isMem := interrupted.Value().(memoryLimitError); isMem {
+			return memoryDiagnostic(interrupted, sourceDir)
+		}
 		frames := sourceFrames(interrupted.Stack(), sourceDir)
 		d := diag.Diagnostic{
 			Code:    diag.CodeTimeout,
@@ -435,4 +459,58 @@ func unwrapProxy(v interface{}) interface{} {
 		}
 		v = t.Export()
 	}
+}
+
+// memoryLimitError is the interrupt value of a render stopped by the memory
+// watchdog; it holds the limit in bytes.
+type memoryLimitError uint64
+
+func memoryDiagnostic(interrupted *goja.InterruptedError, sourceDir string) error {
+	limit := interrupted.Value().(memoryLimitError)
+	frames := sourceFrames(interrupted.Stack(), sourceDir)
+	d := diag.Diagnostic{
+		Code:    diag.CodeMemoryLimit,
+		Message: fmt.Sprintf("rendering used more than %d MiB of memory", uint64(limit)>>20),
+		Hint:    "look for a loop that keeps adding to an array, string or object around the frames below",
+		Stack:   capFrames(frames),
+	}
+	return diag.List{d.At(userFrame(frames))}
+}
+
+const (
+	heapMetric       = "/memory/classes/heap/objects:bytes"
+	memCheckInterval = 20 * time.Millisecond
+)
+
+// watchMemory interrupts vm when the process heap grows by more than limit
+// bytes over its size at the start. goja has no per-runtime accounting, so
+// this measures the whole process: a coarse but cheap guard against a script
+// that allocates without end. It returns a function that stops the watch.
+func watchMemory(vm *goja.Runtime, limit uint64) func() {
+	sample := []metrics.Sample{{Name: heapMetric}}
+	read := func() uint64 {
+		metrics.Read(sample)
+		if sample[0].Value.Kind() != metrics.KindUint64 {
+			return 0
+		}
+		return sample[0].Value.Uint64()
+	}
+	baseline := read()
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(memCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if cur := read(); cur > baseline && cur-baseline > limit {
+					vm.Interrupt(memoryLimitError(limit))
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
 }

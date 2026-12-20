@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type PackageRef struct {
@@ -193,6 +196,17 @@ func (c *Cache) Invalidate(rawURL string) error {
 	return os.RemoveAll(pkgDir)
 }
 
+// Limits on downloading one package: a hung or huge clone fails instead of
+// blocking a render or filling the disk.
+var (
+	CloneTimeout          = 2 * time.Minute
+	MaxPackageBytes int64 = 256 << 20
+	// gitCommand is the git binary; tests replace it with a fake.
+	gitCommand = "git"
+)
+
+const sizeCheckInterval = 200 * time.Millisecond
+
 // cloneFn fetches a package into an empty directory. Tests replace it.
 var cloneFn = func(ref *PackageRef, dir string) error {
 	args := []string{"clone", "--depth", "1"}
@@ -200,15 +214,79 @@ var cloneFn = func(ref *PackageRef, dir string) error {
 		args = append(args, "--branch", ref.Version)
 	}
 	args = append(args, ref.GitURL(), dir)
+	out, err := runGit(dir, args...)
+	if err != nil {
+		var limit *limitError
+		if errors.As(err, &limit) {
+			return limit
+		}
+		return errors.New(cloneFailureReason(ref, dir, out, err))
+	}
+	return nil
+}
 
-	cmd := exec.Command("git", args...)
+// limitError is a git run stopped by CloneTimeout or MaxPackageBytes.
+type limitError struct{ msg string }
+
+func (e *limitError) Error() string { return e.msg }
+
+// runGit runs git with CloneTimeout and stops it once watchDir grows past
+// MaxPackageBytes. It returns git's combined output.
+func runGit(watchDir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), CloneTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, gitCommand, args...)
 	// Fail instead of waiting for a credential prompt nobody may answer
 	// (CI, AI agents); credential helpers still work.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return errors.New(cloneFailureReason(ref, dir, string(out), err))
+	// A killed git may leave children holding the output pipe open.
+	cmd.WaitDelay = time.Second
+
+	var tooLarge atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(sizeCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if dirSize(watchDir) > MaxPackageBytes {
+					tooLarge.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	out, err := cmd.CombinedOutput()
+	close(done)
+	switch {
+	case tooLarge.Load() || (err == nil && dirSize(watchDir) > MaxPackageBytes):
+		return string(out), &limitError{fmt.Sprintf("package is larger than %d MiB", MaxPackageBytes>>20)}
+	case ctx.Err() == context.DeadlineExceeded:
+		return string(out), &limitError{fmt.Sprintf("git did not finish within %v", CloneTimeout)}
 	}
-	return nil
+	return string(out), err
+}
+
+// dirSize sums the sizes of the regular files under dir.
+func dirSize(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 // cloneFailureReason turns git's multi-line output (which names temporary

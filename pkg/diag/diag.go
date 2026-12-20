@@ -37,6 +37,8 @@ const (
 	// or --set declares (optional keys are declared as null).
 	CodeUnknownValuesKey = "unknown-values-key"
 	CodeUsage            = "usage" // ct was called wrongly: arguments, flags, command
+	// CodeMemoryLimit: the render's heap grew past the engine's cap.
+	CodeMemoryLimit = "memory-limit"
 )
 
 // Frame is a position in a .ct/.ts source file.
