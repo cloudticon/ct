@@ -337,11 +337,7 @@ func lockResolver(absDir string, opts templateOpts) (*lock.Resolver, error) {
 		}
 	}
 	c, _ := newPackageCache() // a vendored project needs no cache
-	r := lock.NewResolver(absDir, c, f, lock.Options{Locked: opts.locked, Offline: opts.offline})
-	if f == nil && !opts.locked && !opts.offline && !r.Vendored() {
-		return nil, nil
-	}
-	return r, nil
+	return lock.ForProject(absDir, c, f, lock.Options{Locked: opts.locked, Offline: opts.offline}), nil
 }
 
 // checkUnusedPins fails a --locked render whose ct.lock pins packages that

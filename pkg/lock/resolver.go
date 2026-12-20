@@ -207,3 +207,31 @@ func displayURL(url string) string {
 	}
 	return url
 }
+
+// ForProject returns the resolver of a render of the project in projectDir
+// that follows f (nil when the project has no lock) and opts, or nil when
+// nothing applies: no lock, no ct vendor directory, neither Locked nor
+// Offline. With nil, the bundler keeps resolving every import by its version.
+func ForProject(projectDir string, c *cache.Cache, f *File, opts Options) *Resolver {
+	r := NewResolver(projectDir, c, f, opts)
+	if f == nil && !opts.Locked && !opts.Offline && !r.Vendored() {
+		return nil
+	}
+	return r
+}
+
+// ProjectResolve returns the package resolution of a plain render of the
+// project in projectDir (no --locked, no --offline): by its ct.lock pins and
+// vendor directory, so a project `ct lock` selected one version for renders
+// the same everywhere. It returns nil when the project has neither.
+func ProjectResolve(projectDir string, c *cache.Cache) (func(url string) (string, error), error) {
+	f, err := Read(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	r := ForProject(projectDir, c, f, Options{})
+	if r == nil {
+		return nil, nil
+	}
+	return r.Resolve, nil
+}

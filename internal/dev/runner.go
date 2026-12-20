@@ -13,8 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudticon/ct/pkg/cache"
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/cloudticon/ct/pkg/k8s"
+	"github.com/cloudticon/ct/pkg/lock"
 	ctsync "github.com/cloudticon/ct/pkg/sync"
 	"github.com/fatih/color"
 	"github.com/go-logr/logr"
@@ -599,6 +601,18 @@ func loadEnvVars(dir, envFile string, required bool) (map[string]string, error) 
 	return engine.MergeEnvWithSystem(fileEnv), nil
 }
 
+// newPackageCache returns the package cache a dev render resolves ct.lock
+// pins from; tests replace it.
+var newPackageCache = cache.Default
+
+// projectResolve resolves the project's imports by its ct.lock pins and
+// vendor directory, as `ct template` does, so a project whose lock selected
+// one version of a package renders in ct dev too. nil when it has neither.
+func projectResolve(dir string) (func(url string) (string, error), error) {
+	c, _ := newPackageCache() // a vendored project needs no cache
+	return lock.ProjectResolve(dir, c)
+}
+
 func bundleEntry(dir, fileName string) (string, error) {
 	entryPath := filepath.Join(dir, fileName)
 	if _, err := os.Stat(entryPath); err != nil {
@@ -609,6 +623,11 @@ func bundleEntry(dir, fileName string) (string, error) {
 	}
 
 	tr := engine.NewTranspiler(dir)
+	resolve, err := projectResolve(dir)
+	if err != nil {
+		return "", err
+	}
+	tr.Resolve = resolve
 	jsCode, err := tr.Bundle(entryPath)
 	if err != nil {
 		return "", fmt.Errorf("bundle failed: %w", err)

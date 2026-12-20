@@ -283,7 +283,7 @@ func TestImportToURL(t *testing.T) {
 	}
 }
 
-func TestCollectUniqueWorkloadNames_UsesDevReleaseName(t *testing.T) {
+func TestRenderWorkloadNames_UsesDevReleaseName(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(`
 __ct_resources.push({
@@ -294,5 +294,40 @@ __ct_resources.push({
 });
 `), 0o644))
 
-	assert.Equal(t, []string{"dev-web"}, collectUniqueWorkloadNames(dir))
+	assert.Equal(t, []string{"dev-web"}, renderWorkloadNames(dir, nil))
+}
+
+// A project whose ct.lock selected one version of k8s: unlocked, its
+// bundle fails with version-conflict, so dev.d.ts must be rendered with
+// the lock or it silently loses the workload names.
+func TestTypesCmd_DevNamesFollowSelectedLock(t *testing.T) {
+	useFakeRemote(t, selRemote())
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.35.0";
+__ct_resources.push({
+  apiVersion: "apps/v1",
+  kind: "Deployment",
+  metadata: { name: "web-" + fv.replace(/\./g, "-") + "-" + v.replace(/\./g, "-") },
+  spec: { selector: { matchLabels: { app: "web" } } },
+});
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	// The by-version cache holds every version too, so a bundle that
+	// ignores ct.lock fails with version-conflict rather than downloading.
+	c, err := newPackageCache()
+	require.NoError(t, err)
+	t.Setenv("CT_CACHE_DIR", c.Dir)
+	for _, url := range []string{"https://github.com/acme/factories@v1.0.0", "https://github.com/acme/k8s@v1.33.2", "https://github.com/acme/k8s@v1.35.0"} {
+		_, err := c.Resolve(url)
+		require.NoError(t, err)
+	}
+
+	outDir := filepath.Join(t.TempDir(), "types")
+	cmd := newTypesCmd()
+	cmd.SetArgs([]string{dir, "--output", outDir, "--dev"})
+	require.NoError(t, cmd.Execute())
+	data, err := os.ReadFile(filepath.Join(outDir, "dev.d.ts"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `type CtResource = "web-1-35-0-1-35-0";`)
 }
