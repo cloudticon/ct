@@ -203,6 +203,8 @@ func generateGlobalsDts(operator bool) string {
 	buf.WriteString("  readonly name: string;\n")
 	buf.WriteString("  readonly namespace: string;\n")
 	buf.WriteString("};\n")
+	buf.WriteString("/** name plus kustomize's configMapGenerator suffix for this content: a changed ConfigMap gets a new name and its pods roll. */\n")
+	buf.WriteString("declare function hashedName(name: string, data?: Record<string, string>, binaryData?: Record<string, string>): string;\n")
 
 	if operator {
 		buf.WriteString("\ndeclare function getStatus<T>(resource: T): any;\n")
