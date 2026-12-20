@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,6 +36,8 @@ type Options struct {
 	// RenderNames returns the workload names of the project in projectDir,
 	// for the CtResource type of dev.ct. nil leaves the type empty.
 	RenderNames func(projectDir string) []string
+	// Now is the clock, for retrying failed downloads; nil means time.Now.
+	Now func() time.Time
 }
 
 // DefaultStampPath is the stamp file of this process.
@@ -63,8 +66,6 @@ type server struct {
 	fetches  map[fetchKey]*fetchState
 	stampAt  time.Time // mtime last given to the stamp
 	stampGen int
-	// openedGen is the stamp generation at the last openProject.
-	openedGen int
 
 	results chan fetchResult
 	done    chan struct{} // closed when Serve returns
@@ -220,6 +221,21 @@ func (s *server) configIdentity() string {
 		mtime = info.ModTime().UnixNano()
 	}
 	fmt.Fprintf(h, "%s\n%d\n", s.stamp, mtime)
+	s.hashWatched(h)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// watchedFingerprint hashes the watched files besides the stamp: it changes
+// when the projects' configuration does.
+func (s *server) watchedFingerprint() string {
+	h := sha256.New()
+	s.hashWatched(h)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// hashWatched writes each watched file besides the stamp, in sorted order,
+// as its path, length and content.
+func (s *server) hashWatched(h hash.Hash) {
 	paths := make([]string, 0, len(s.watched))
 	for path := range s.watched {
 		paths = append(paths, path)
@@ -230,7 +246,13 @@ func (s *server) configIdentity() string {
 		fmt.Fprintf(h, "%s\n%d\n", path, len(content))
 		h.Write(content)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *server) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now()
+	}
+	return time.Now()
 }
 
 func (s *server) transform(params TransformParams) TransformResult {

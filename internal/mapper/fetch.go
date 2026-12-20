@@ -3,6 +3,7 @@ package mapper
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/cloudticon/ct/pkg/cache"
 )
@@ -30,10 +31,15 @@ type fetchKey struct{ dir, url string }
 type fetchState struct {
 	running bool
 	err     error // the failure of a finished download
-	// finishedGen is the stamp generation of the touch that announced the
-	// finished download.
-	finishedGen int
+	// When a download finished: the time and the fingerprint of the
+	// watched configuration files.
+	finishedAt    time.Time
+	finishedPrint string
 }
+
+// retryAfter is how long a finished download is kept when the project's
+// configuration does not change.
+const retryAfter = 5 * time.Minute
 
 type fetchResult struct {
 	key fetchKey
@@ -80,8 +86,9 @@ func (s *server) finishFetch(r fetchResult) {
 	}
 	st.running = false
 	st.err = r.err
+	st.finishedAt = s.now()
+	st.finishedPrint = s.watchedFingerprint()
 	_ = s.touchStamp()
-	st.finishedGen = s.stampGen
 }
 
 // missingDiagnostic starts or joins the download of a missing package and
@@ -108,17 +115,18 @@ func (s *server) missingDiagnostic(dir string, p *Project, m Missing) Diagnostic
 	return d
 }
 
-// retryFetches runs at openProject and forgets finished downloads, so
-// imports that are still missing download again. A download survives the
-// openProject that its own stamp touch caused (no openProject has seen that
-// touch yet) and is forgotten by a later one: a download that always fails
-// is retried once per reopen the user causes, not in an endless
-// touch-reopen-fail loop.
+// retryFetches runs at openProject and forgets finished downloads whose
+// imports should download again: when the watched configuration files
+// (values, ct.lock, .env) changed since the download finished, or after
+// retryAfter. The reopens a download's own stamp touch causes, however many
+// projects TypeScript reopens, keep it: a download that always fails does
+// not loop through touch, reopen and fail.
 func (s *server) retryFetches() {
+	fp := s.watchedFingerprint()
+	now := s.now()
 	for key, st := range s.fetches {
-		if !st.running && st.finishedGen <= s.openedGen {
+		if !st.running && (st.finishedPrint != fp || now.Sub(st.finishedAt) >= retryAfter) {
 			delete(s.fetches, key)
 		}
 	}
-	s.openedGen = s.stampGen
 }

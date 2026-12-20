@@ -205,62 +205,85 @@ func TestServer_MissingPackageDownloadsAndTouchesStamp(t *testing.T) {
 	assert.Empty(t, started, "one download per package")
 }
 
+// fakeClock is Options.Now for tests; safe to advance from the test goroutine.
+type fakeClock struct{ ns atomic.Int64 }
+
+func newFakeClock() *fakeClock {
+	c := &fakeClock{}
+	c.ns.Store(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC).UnixNano())
+	return c
+}
+
+func (c *fakeClock) Now() time.Time          { return time.Unix(0, c.ns.Load()) }
+func (c *fakeClock) Advance(d time.Duration) { c.ns.Add(int64(d)) }
+
 func TestServer_FetchErrorReported(t *testing.T) {
 	c, _ := newCache(t)
+	clock := newFakeClock()
 	started := make(chan struct{}, 10)
-	cl := startServer(t, mapper.Options{Cache: c, Fetch: func(*mapper.Project, string) error {
+	proceed := make(chan struct{})
+	cl := startServer(t, mapper.Options{Cache: c, Now: clock.Now, Fetch: func(*mapper.Project, string) error {
 		started <- struct{}{}
+		<-proceed
 		return errors.New("boom")
 	}})
 	cl.open("p1")
 
 	dir := newProject(t)
+	values := filepath.Join(dir, "values.json")
+	writeFile(t, values, `{"a": 1}`)
 	file := filepath.Join(dir, "main.ct")
 	content := "import \"" + pkgURL + "\";\n"
 	start := strings.Index(content, pkgURL)
-
-	before := modTime(t, cl.stamp)
-	res := cl.transform(file, content)
-	require.Len(t, res.Diagnostics, 1)
-	assert.Equal(t, 99001, res.Diagnostics[0].Code, "the result is handled after the transform")
-	<-started
-	waitStampAfter(t, cl.stamp, before)
-
 	want := mapper.Diagnostic{MessageText: "cannot download github.com/o/r@v1: boom", Start: start, Length: len(pkgURL), Code: 99002}
-	res = cl.transform(file, content)
-	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics)
-	res = cl.transform(file, content)
-	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, "no retry before openProject")
 
-	// The reopen caused by the failure's own stamp touch does not retry:
-	// otherwise a download that always fails would reopen the project forever.
-	cl.open("p1")
-	touched := modTime(t, cl.stamp)
-	res = cl.transform(file, content)
-	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, "first reopen keeps the failure")
-	assert.Equal(t, touched, modTime(t, cl.stamp), "no new stamp touch")
-	assert.Empty(t, started, "no second download")
+	// fail runs one download attempt to its failure and its stamp touch.
+	fail := func(msg string) {
+		t.Helper()
+		res := cl.transform(file, content)
+		require.Len(t, res.Diagnostics, 1)
+		assert.Equal(t, 99001, res.Diagnostics[0].Code, msg)
+		<-started
+		before := modTime(t, cl.stamp)
+		proceed <- struct{}{}
+		waitStampAfter(t, cl.stamp, before)
+	}
+	// kept checks that reopening (twice, as for two projects) neither
+	// retries nor touches the stamp.
+	kept := func(msg string) {
+		t.Helper()
+		cl.open("p1")
+		cl.open("p2")
+		touched := modTime(t, cl.stamp)
+		res := cl.transform(file, content)
+		assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, msg)
+		res = cl.transform(file, content)
+		assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, msg)
+		assert.Equal(t, touched, modTime(t, cl.stamp), "no new stamp touch: "+msg)
+		assert.Empty(t, started, "no second download: "+msg)
+	}
 
-	// A later openProject (a values change, a second reopen) retries once.
-	cl.open("p1")
-	res = cl.transform(file, content)
-	require.Len(t, res.Diagnostics, 1)
-	assert.Equal(t, 99001, res.Diagnostics[0].Code, "a later openProject retries")
-	<-started
-	waitStampAfter(t, cl.stamp, touched)
+	fail("first attempt")
+	kept("the reopens caused by the failure's own touch do not retry")
 
+	writeFile(t, values, `{"a": 2}`)
 	cl.open("p1")
-	touched = modTime(t, cl.stamp)
-	res = cl.transform(file, content)
-	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics)
-	assert.Equal(t, touched, modTime(t, cl.stamp))
-	assert.Empty(t, started)
+	fail("a values change retries once")
+	kept("after the retry failed")
+
+	clock.Advance(4 * time.Minute)
+	kept("before five minutes")
+	clock.Advance(time.Minute)
+	cl.open("p1")
+	fail("five minutes later openProject retries once")
+	kept("after the late retry failed")
 }
 
 func TestServer_UnresolvedDownloadDoesNotLoop(t *testing.T) {
 	c, _ := newCache(t)
+	clock := newFakeClock()
 	started := make(chan struct{}, 10)
-	cl := startServer(t, mapper.Options{Cache: c, Fetch: func(*mapper.Project, string) error {
+	cl := startServer(t, mapper.Options{Cache: c, Now: clock.Now, Fetch: func(*mapper.Project, string) error {
 		started <- struct{}{}
 		return nil // claims success but installs nothing
 	}})
@@ -274,6 +297,7 @@ func TestServer_UnresolvedDownloadDoesNotLoop(t *testing.T) {
 	waitStampAfter(t, cl.stamp, before)
 
 	cl.open("p1")
+	cl.open("p2")
 	touched := modTime(t, cl.stamp)
 	res := cl.transform(file, content)
 	require.Len(t, res.Diagnostics, 1)
@@ -281,10 +305,11 @@ func TestServer_UnresolvedDownloadDoesNotLoop(t *testing.T) {
 	assert.Equal(t, touched, modTime(t, cl.stamp), "no new stamp touch")
 	assert.Empty(t, started, "no second download")
 
+	clock.Advance(5 * time.Minute)
 	cl.open("p1")
 	res = cl.transform(file, content)
 	require.Len(t, res.Diagnostics, 1)
-	assert.Equal(t, 99001, res.Diagnostics[0].Code, "a later openProject retries")
+	assert.Equal(t, 99001, res.Diagnostics[0].Code, "retried after five minutes")
 	<-started
 }
 
