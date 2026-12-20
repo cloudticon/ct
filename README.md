@@ -565,7 +565,18 @@ ct dev --delete               # remove the dev release and exit
 
 `ct dev` executes `dev.ct`, applies the resources, then starts port forwarding, log streaming, file sync and a terminal for each dev target.
 
-## IDE support — `ct types`
+## IDE support
+
+Editor support for `.ct` files comes from two parts: the ct VS Code extension and TypeScript 7.1, whose language service reads `.ct` files through a content mapper. The extension starts the mapper as `ct content-mapper` (a hidden command that speaks stdio; you do not run it by hand), so install a recent `ct` and keep it on your `PATH`. With it you get imports of packages and of other `.ct` files without an extension, typed `Values` and `Release`, `dev.ct` globals only in `dev.ct`, hover, completion and go-to-definition into cached packages. A package that is not in the cache yet is downloaded in the background and the editor picks it up without a reload.
+
+The mapper runs `ct` code paths on files in your workspace, so the extension needs a **trusted workspace** in VS Code.
+
+Known limitations:
+
+- `.ts` files inside a ct project are not mapped and do not see `Values`.
+- `operator.ct` is not supported.
+
+`ct types` still works for editors without the mapper:
 
 ```bash
 ct types .                 # values.d.ts + globals.d.ts, path printed to stdout
@@ -703,6 +714,7 @@ cmd/ct/              CLI entry point
 internal/
   cli/               commands
   dev/               ct dev runner
+  mapper/            ct content-mapper (TypeScript 7 content mapper for editors)
   output/            YAML/JSON serializer
   scaffold/          ct init
 pkg/

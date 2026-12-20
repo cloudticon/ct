@@ -21,6 +21,7 @@ These are the same checks as `.github/workflows/build.yml`. Unit tests use a fak
 cmd/ct/              CLI entry point
 internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)
+internal/mapper/     ct content-mapper (TypeScript 7 content mapper for editors)
 internal/output/     YAML/JSON serializer
 internal/scaffold/   `ct init` (main.ct, values.json, AGENTS.md, CLAUDE.md templates)
 pkg/engine/          esbuild transpiler + Goja runtime + values loading
