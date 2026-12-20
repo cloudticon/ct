@@ -32,6 +32,8 @@ type Options struct {
 	Fetch func(p *Project, url string) error
 	// StampPath is the file touched to make TypeScript reopen projects.
 	// Serve creates it and removes it on return. "" means DefaultStampPath.
+	// At start Serve also removes, from the stamp's directory, the stamps
+	// named like DefaultStampPath of processes that no longer run.
 	StampPath string
 	// RenderNames returns the workload names of the project in projectDir,
 	// for the CtResource type of dev.ct. nil leaves the type empty. It must
@@ -120,6 +122,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	}
 	defer os.Remove(s.stamp)
 	defer close(s.done)
+	removeStaleStamps(filepath.Dir(s.stamp))
 	defer s.cancelRetouch()
 
 	msgs := make(chan []byte)
