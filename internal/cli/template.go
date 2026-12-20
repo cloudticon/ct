@@ -27,6 +27,8 @@ type templateOpts struct {
 	noCache         bool
 	releaseName     string
 	validate        bool
+	locked          bool
+	offline         bool
 	// sourceURL is the package URL of a remote source, "" for a local one.
 	sourceURL string
 }
@@ -62,6 +64,8 @@ func addRenderFlags(cmd *cobra.Command, opts *templateOpts) {
 	cmd.Flags().StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "values file (JSON or YAML); repeat to deep-merge files left to right; replaces auto-detected values.json/values.yaml")
 	cmd.Flags().StringArrayVar(&opts.setValues, "set", nil, "override a value (e.g. --set replicas=5, --set 'annotations.a\\.b/c=x'); numbers, true/false and null are typed")
 	cmd.Flags().StringArrayVar(&opts.setStringValues, "set-string", nil, "override a value, always as a string (e.g. --set-string image.tag=1.10)")
+	cmd.Flags().BoolVar(&opts.locked, "locked", false, "fail unless ct.lock pins exactly the imported packages and was written by this ct version")
+	cmd.Flags().BoolVar(&opts.offline, "offline", false, "never download packages: use vendor/ or the package cache only")
 }
 
 func runTemplate(cmd *cobra.Command, releaseName, sourceDir string, opts templateOpts) error {
@@ -138,8 +142,18 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 		return nil, nil, err
 	}
 
+	resolver, err := lockResolver(absDir, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resolver != nil {
+		tr.Resolve = resolver.Resolve
+	}
 	jsCode, err := tr.Bundle(entryPoint)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkUnusedPins(resolver, opts); err != nil {
 		return nil, nil, err
 	}
 

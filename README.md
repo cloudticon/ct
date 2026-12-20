@@ -248,6 +248,7 @@ if (Values.redis?.enabled) {
 
 - Packages are git repositories, imported by URL: `github.com/{owner}/{repo}@{tag-or-branch}`, optionally with a sub-path (`github.com/acme/lib@v2/presets/ha`). Other hosts work too (`git.example.com/group/team/repo@v1`).
 - Packages are cloned on first use into the package cache and reused offline. The cache is `$CT_CACHE_DIR` when set, otherwise `~/.ct/cache/`; set `CT_CACHE_DIR` in CI and containers that have no home directory. `--no-cache` re-downloads the source and every imported package (useful for branch versions like `@master`).
+- `ct lock` writes `ct.lock`: every imported package (also those imported by packages) pinned to the commit its version resolved to and a hash of its files, plus the ct version that wrote it. With a `ct.lock`, renders use the pinned commits and check the hashes (`package-hash-mismatch`), so `@master` no longer moves under you; `ct lock --update` moves the pins. `--locked` also fails when an import is not pinned, a pin is unused (`lock-mismatch`), or the lock was written by another ct version (`ct-version-mismatch`). `--offline` never downloads.
 - A package download stops after 2 minutes or 256 MiB. A render stops after 1 minute (`timeout`) or when it allocates more than 1 GiB (`memory-limit`).
 - Private repositories need git credentials for https (e.g. `gh auth setup-git`). `ct` never waits on a password prompt.
 - Imports stay inside their package: a project file imports files of the project, a package file files of that package. `../` out of it, absolute paths, symlinks pointing outside and file types other than `.ts`, `.ct`, `.tsx`, `.js` and `.json` fail with `import-outside-package`. `tsconfig.json` files are not read.
@@ -545,12 +546,17 @@ ct template <name> <dir|repo> [flags]
       --set-string stringArray  override a value as a string
       --validate              check objects against the Kubernetes API (default true)
       --no-cache              re-download the source and imported packages
+      --locked                fail unless ct.lock pins exactly the imported packages and was written by this ct
+      --offline               never download packages: use vendor/ or the package cache only
+
+ct lock [dir] [flags]
+      --update                re-resolve every version instead of keeping existing pins
 
 ct check [dir] [flags]
       --name string           release name for Release.name (default: the directory name)
   -n, --namespace string      namespace for Release.namespace (default "default")
   -f, --values stringArray    check this combination only (default: the base and each values-* file)
-      --set, --set-string, --validate   as in ct template
+      --set, --set-string, --validate, --locked, --offline   as in ct template
 
 ct apply <name> <dir|repo> [flags]
   (template flags, with -o defaulting to no output, plus)
