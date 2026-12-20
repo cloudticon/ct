@@ -75,8 +75,8 @@ ct vendor ../app/deploy -o vendor/github.com/acme/app/deploy
 
 ```
 vendor/github.com/acme/app/deploy/
-  main.ct
-  values.json
+  main.ct                                       # and the local files it imports
+  values.json                                   # values.*, values-* at the top of the package
   ct.lock
   .ct-vendored                                  # marker: ct wrote this directory
   vendor/
@@ -85,7 +85,7 @@ vendor/github.com/acme/app/deploy/
     github.com/cloudticon/k8s@master/
 ```
 
-Dotfiles such as `.env` are not copied. ct only replaces a directory it wrote itself (the marker files), so `ct vendor` never overwrites something hand-made.
+Only what renders read is copied: `main.ct` and its local imports, the top-level values files and `ct.lock`. Other files of the application repository (sources, `.env`, docs) stay behind. ct only replaces a directory it wrote itself (the marker files), so `ct vendor` never overwrites something hand-made.
 
 ### Release files
 

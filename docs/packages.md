@@ -139,7 +139,7 @@ ct vendor ./deploy -o ../gitops/vendor/github.com/acme/app/deploy
 vendored the package and 2 dependency(ies) into ../gitops/vendor/github.com/acme/app/deploy
 ```
 
-This copies the package itself (its `main.ct`, values files, `ct.lock` and other files) plus a `vendor/` with its dependencies. Dotfiles such as `.env` and `.git` are not copied. This is how a package gets into a [GitOps repository](gitops.md).
+This copies the package plus a `vendor/` with its dependencies. The package is only what its renders read: `main.ct` and the local files it imports, the values files at the top of the package (`values.json`, `values.yaml`, `values.yml`, `values-*.json|yaml|yml`) and `ct.lock`. Nothing else in the directory travels, so `main.ct` can sit at the root of an application repository without copying the application's sources, `.env` files or `.git`. This is how a package gets into a [GitOps repository](gitops.md).
 
 ### Safety rules
 
