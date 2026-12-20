@@ -22,6 +22,9 @@ type Options struct {
 	Locked bool
 	// Offline: never download; use vendored packages or the cache only.
 	Offline bool
+	// IgnoreVendor resolves from the cache even when the project has a
+	// vendor/ directory (what `ct vendor` does to refill it).
+	IgnoreVendor bool
 }
 
 // Resolver maps package URLs to directories for the bundler:
@@ -51,6 +54,9 @@ func NewResolver(projectDir string, c *cache.Cache, f *File, opts Options) *Reso
 
 // Vendored reports whether the project resolves from its vendor directory.
 func (r *Resolver) Vendored() bool {
+	if r.opts.IgnoreVendor {
+		return false
+	}
 	info, err := os.Stat(filepath.Join(r.projectDir, VendorDir))
 	return err == nil && info.IsDir()
 }
