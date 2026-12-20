@@ -14,6 +14,7 @@ import (
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/cloudticon/ct/pkg/lock"
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 )
 
 // newPackageCache returns the package cache commands use; tests replace it.
@@ -105,14 +106,18 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	var mu sync.Mutex
 	requested := map[string]bool{}
 	fetched := map[string]fetchedPin{}
-	// Without --update, start from the old lock's selections, so its pins
-	// are kept and a warm cache needs no network. If the project's imports
-	// changed and the seed is wrong, start again without it.
-	seed := oldSelections(old)
-	selected := seed
+	// Without --update, the first attempt starts from the old lock's
+	// selections, so its pins are kept and a warm cache needs no network.
+	seedURLs := oldSelections(old)
+	seeded := len(seedURLs) > 0
+	selected := map[string]string{}
+	for m, u := range seedURLs {
+		selected[m] = mustVersion(u)
+	}
 
 	for round := 1; ; round++ {
 		pins := map[string]lock.Package{}
+		deselected := map[string]bool{} // modules with a URL resolved to another version
 		tr := engine.NewTranspiler(absDir)
 		tr.Resolve = func(url string) (string, error) {
 			mu.Lock()
@@ -122,6 +127,7 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 			if ref, err := cache.ParsePackageURL(url); err == nil {
 				if v, ok := selected[ref.Module()]; ok && v != ref.Version {
 					resolved, sel = ref.WithVersion(v).URL(), v
+					deselected[ref.Module()] = true
 				}
 			}
 			fp, ok := fetched[resolved]
@@ -138,20 +144,35 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 		}
 		_, bundleErr := tr.Bundle(entry)
 
-		urls := make([]string, 0, len(requested))
-		for u := range requested {
-			urls = append(urls, u)
+		if seeded {
+			// Under the seed, deselected versions are never loaded, so what
+			// they imported is known only from the old lock: a selection of
+			// module M still counts as requested while a URL of another
+			// module is deselected (it may be the one that asked for it).
+			for m, u := range seedURLs {
+				for d := range deselected {
+					if d != m {
+						requested[u] = true
+						break
+					}
+				}
+			}
 		}
-		next, err := lock.Select(urls)
+		next, err := lock.Select(mapKeys(requested))
 		if err != nil {
 			return nil, err
 		}
-		if round == 1 && len(seed) > 0 && len(changedModules(seed, next)) > 0 {
-			// The seed did not hold: requests made under it may come from
-			// versions the project no longer selects.
-			clear(requested)
-			seed, selected = nil, map[string]string{}
-			continue
+		if seeded {
+			seeded = false
+			if !covers(next, selected) {
+				// The imports changed and the seed does not hold; requests
+				// made under it may come from versions no longer selected.
+				// Start again without it, with a full budget of rounds.
+				clear(requested)
+				selected = map[string]string{}
+				round = 0
+				continue
+			}
 		}
 		moving := changedModules(selected, next)
 		if len(moving) == 0 {
@@ -173,6 +194,34 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	}
 }
 
+// covers reports whether next selects every module of seed at the seed's
+// version or higher.
+func covers(next, seed map[string]string) bool {
+	for m, v := range seed {
+		n, ok := next[m]
+		if !ok || semver.Compare(n, v) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func mapKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// mustVersion returns the version of a URL from oldSelections (which only
+// returns URLs that parse).
+func mustVersion(url string) string {
+	ref, _ := cache.ParsePackageURL(url)
+	return ref.Version
+}
+
 // oldPin returns the old lock's pin whose content is url's version: its own
 // pin, or a pin selected to that version, as a pin of url.
 func oldPin(old *lock.File, url string) *lock.Package {
@@ -187,7 +236,8 @@ func oldPin(old *lock.File, url string) *lock.Package {
 	return nil
 }
 
-// oldSelections returns module → selected version of the old lock's pins.
+// oldSelections returns module → URL of the selected version for the old
+// lock's selected pins.
 func oldSelections(old *lock.File) map[string]string {
 	sel := map[string]string{}
 	if old == nil {
@@ -198,7 +248,7 @@ func oldSelections(old *lock.File) map[string]string {
 			continue
 		}
 		if ref, err := cache.ParsePackageURL(p.URL); err == nil {
-			sel[ref.Module()] = p.Selected
+			sel[ref.Module()] = p.ResolvedURL()
 		}
 	}
 	return sel
