@@ -604,3 +604,38 @@ func TestBundle_UsesTranspilerCacheWithoutHome(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, js, "from-cache")
 }
+
+func TestBundle_ResolverErrorKeepsItsCode(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { x } from "github.com/o/r@v1"; console.log(x);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Resolve = func(url string) (string, error) {
+		return "", diag.List{{Code: diag.CodeLockMismatch, Message: "package github.com/o/r@v1 is not pinned", Hint: "run `ct lock`"}}
+	}
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeLockMismatch, list[0].Code)
+	assert.Equal(t, "run `ct lock`", list[0].Hint)
+	assert.Equal(t, "main.ct", list[0].File)
+}
+
+func TestBundle_ResolverDirIsAPackageRoot(t *testing.T) {
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "vendor", "github.com", "o", "r@v1")
+	writeTS(t, pkg, "index.ts", `import { y } from "./y"; export const x = y;`)
+	writeTS(t, pkg, "y.ts", `export const y = "vendored";`)
+	writeTS(t, dir, "main.ct", `import { x } from "github.com/o/r@v1"; console.log(x);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Resolve = func(string) (string, error) { return pkg, nil }
+	js, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.NoError(t, err)
+	assert.Contains(t, js, "vendored")
+}
+
+func TestDisplayPath_Vendored(t *testing.T) {
+	base := t.TempDir()
+	assert.Equal(t, "github.com/o/r@v1/index.ts",
+		engine.DisplayPath(filepath.Join(base, "vendor", "github.com", "o", "r@v1", "index.ts"), base))
+	assert.Equal(t, "vendor/notes.ts", engine.DisplayPath(filepath.Join(base, "vendor", "notes.ts"), base))
+}

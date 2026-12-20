@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,10 @@ type Transpiler struct {
 	// Cache is where imported packages are downloaded to; nil means
 	// cache.Default() ($CT_CACHE_DIR or ~/.ct/cache).
 	Cache *cache.Cache
+	// Resolve, when set, maps a package URL to its directory instead of the
+	// cache (e.g. lock.Resolver for ct.lock pins and vendored packages).
+	// Errors that are diag.List keep their code and hint.
+	Resolve func(url string) (string, error)
 
 	mu        sync.Mutex
 	refreshed map[string]bool
@@ -161,6 +166,9 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 	// re-download under one lock so no resolver hands out a directory that
 	// another one is deleting.
 	resolve := func(url string) (string, error) {
+		if t.Resolve != nil {
+			return t.Resolve(url)
+		}
 		c, err := t.packageCache()
 		if err != nil {
 			return "", err
@@ -189,7 +197,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 					pkgDir, err := resolve(args.Path)
 					if err != nil {
-						return api.OnResolveResult{}, err
+						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
 					return api.OnResolveResult{
@@ -215,7 +223,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 
 					pkgDir, err := resolve(url)
 					if err != nil {
-						return api.OnResolveResult{}, err
+						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
 
@@ -225,6 +233,20 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 				})
 		},
 	}
+}
+
+// resolveFailure reports a resolver error at the import; a diag.List keeps
+// its code and hint.
+func resolveFailure(err error) (api.OnResolveResult, error) {
+	var list diag.List
+	if !errors.As(err, &list) || len(list) == 0 {
+		return api.OnResolveResult{}, err
+	}
+	msgs := make([]api.Message, len(list))
+	for i, d := range list {
+		msgs[i] = api.Message{Text: d.Message, Detail: diag.Diagnostic{Code: d.Code, Hint: d.Hint}}
+	}
+	return api.OnResolveResult{Errors: msgs}, nil
 }
 
 func (t *Transpiler) packageCache() (*cache.Cache, error) {
@@ -323,7 +345,12 @@ func DisplayPath(path, baseDir string) string {
 	// The project first: a remote source is itself inside the cache.
 	if baseDir != "" {
 		if rel, err := filepath.Rel(baseDir, abs); err == nil && !strings.HasPrefix(rel, "..") {
-			return filepath.ToSlash(rel)
+			rel = filepath.ToSlash(rel)
+			// A vendored package shows as its import path, like a cached one.
+			if rest, ok := strings.CutPrefix(rel, "vendor/"); ok && looksLikePackagePath(rest) {
+				return rest
+			}
+			return rel
 		}
 	}
 	if cacheDir, err := cache.CacheDir(); err == nil {
@@ -332,6 +359,12 @@ func DisplayPath(path, baseDir string) string {
 		}
 	}
 	return abs
+}
+
+// looksLikePackagePath matches host.tld/.../name@version/...
+func looksLikePackagePath(p string) bool {
+	host, rest, ok := strings.Cut(p, "/")
+	return ok && strings.Contains(host, ".") && strings.Contains(rest, "@")
 }
 
 var noExportRe = regexp.MustCompile(`^No matching export in "(.*)" for import "(.*)"$`)
