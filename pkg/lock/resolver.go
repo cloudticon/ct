@@ -99,7 +99,8 @@ func (r *Resolver) resolve(url string) (string, error) {
 			return "", fail(diag.CodeLockMismatch, fmt.Sprintf("package %s is not pinned in %s", display, FileName),
 				"the project is vendored: add the import with `ct lock`, then `ct vendor`")
 		}
-		ref, err := cache.ParsePackageURL(url)
+		// A selected pin shares the vendored copy of its selected version.
+		ref, err := cache.ParsePackageURL(pin.ResolvedURL())
 		if err != nil {
 			return "", fail(diag.CodeImport, err.Error(), "")
 		}
