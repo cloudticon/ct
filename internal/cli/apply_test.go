@@ -322,3 +322,19 @@ func TestRunApply_ClusterRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyCmd_PassesOwnershipFlags(t *testing.T) {
+	fake := withFakeCluster(t)
+	origResolve, origRender := resolveSourceDirForApply, renderResourcesForApply
+	t.Cleanup(func() { resolveSourceDirForApply, renderResourcesForApply = origResolve, origRender })
+	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/fake-source", nil }
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+		return []k8s.Resource{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}}, nil, nil
+	}
+
+	cmd := newApplyCmd()
+	cmd.SetArgs([]string{"rel", ".", "--prune-namespaces", "--prune-crds", "--context", "kind-ct-test"})
+	require.NoError(t, cmd.Execute())
+	require.Len(t, fake.ApplyCalls, 1)
+	assert.Equal(t, k8s.ApplyOpts{PruneNamespaces: true, PruneCRDs: true}, fake.ApplyCalls[0].Opts)
+}

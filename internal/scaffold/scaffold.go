@@ -78,7 +78,8 @@ Each diagnostic carries one of these codes (stable; tools match them):
 ` + "`invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`," + `
 ` + "`invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`," + `
 ` + "`import-outside-package`, `lock-mismatch`, `package-hash-mismatch`," + `
-` + "`ct-version-mismatch`, `invalid-release`, `secret-data`" + `.
+` + "`ct-version-mismatch`, `invalid-release`, `secret-data`," + `
+` + "`empty-render`" + `.
 
 ## Rules
 

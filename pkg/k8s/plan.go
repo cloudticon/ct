@@ -29,6 +29,10 @@ const (
 	ActionChange Action = "change"
 	ActionNone   Action = "none"
 	ActionPrune  Action = "prune"
+	// ActionKeep: the release no longer renders the object, but prune
+	// leaves it: a Namespace or CRD without opt-in, or an object the release
+	// does not own.
+	ActionKeep Action = "keep"
 )
 
 // PlanOpts configures PlanRelease.
@@ -37,6 +41,7 @@ type PlanOpts struct {
 	// (--create-namespace), so objects in it are planned even when it doesn't
 	// exist yet.
 	CreateNamespace bool
+	ApplyOpts
 }
 
 // PlannedObject is one object of a plan. Namespace is resolved: empty only
@@ -120,7 +125,22 @@ func (c *client) planRelease(ctx context.Context, namespace, releaseName string,
 		return nil, errors.Join(errs...)
 	}
 
-	for _, ref := range orderForDelete(computeOrphaned(oldRefs, newRefs, defaultNs)) {
+	orphans := computeOrphaned(oldRefs, newRefs, defaultNs)
+	if err := checkEmptyRender(resources, orphans); err != nil {
+		return nil, err
+	}
+	prune, _ := splitPrunable(orphans, opts.PruneNamespaces, opts.PruneCRDs)
+	pruned := map[string]bool{}
+	for _, ref := range prune {
+		owned, err := c.ownedLive(ctx, ref, releaseName)
+		if err != nil {
+			return nil, err
+		}
+		if owned != nil {
+			pruned[resourceRefKey(ref, defaultNs)] = true
+		}
+	}
+	for _, ref := range orderForDelete(orphans) {
 		ns := ref.Namespace
 		switch {
 		case manifest.IsClusterScoped(ref.APIVersion, ref.Kind):
@@ -128,8 +148,12 @@ func (c *client) planRelease(ctx context.Context, namespace, releaseName string,
 		case ns == "":
 			ns = defaultNs
 		}
+		action := ActionKeep
+		if pruned[resourceRefKey(ref, defaultNs)] {
+			action = ActionPrune
+		}
 		plan.Objects = append(plan.Objects, PlannedObject{
-			Action:     ActionPrune,
+			Action:     action,
 			APIVersion: ref.APIVersion,
 			Kind:       ref.Kind,
 			Namespace:  ns,

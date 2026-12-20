@@ -58,6 +58,9 @@ const (
 	// CodeSecretData: ct render met a Secret with data or stringData; secret
 	// values must not be committed to a GitOps repository.
 	CodeSecretData = "secret-data"
+	// CodeEmptyRender: ct apply refused to prune because the render has no
+	// objects.
+	CodeEmptyRender = "empty-render"
 )
 
 // Frame is a position in a .ct/.ts source file.

@@ -155,7 +155,8 @@ func TestPlanRelease_CreateChangeNoneAndPrune(t *testing.T) {
 		live: map[string]map[string]interface{}{
 			planKey("deployments", "prod", "web"): liveCopy(deployment("web", 2)),
 			planKey("configmaps", "prod", "same"): liveCopy(configMap("same", map[string]interface{}{"a": "1"})),
-			planKey("services", "prod", "old"):    {"apiVersion": "v1", "kind": "Service", "metadata": map[string]interface{}{"name": "old"}},
+			planKey("services", "prod", "old"): {"apiVersion": "v1", "kind": "Service", "metadata": map[string]interface{}{
+				"name": "old", "labels": map[string]interface{}{instanceLabelKey: "web"}}},
 		},
 		namespaces: map[string]bool{"prod": true},
 	}

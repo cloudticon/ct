@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/manifest"
 	"github.com/fatih/color"
 
@@ -41,7 +42,7 @@ type ReleaseInfo struct {
 
 // applyRelease performs a full release cycle: load existing inventory,
 // apply resources, prune orphans, save updated inventory.
-func (c *client) applyRelease(ctx context.Context, namespace, releaseName string, resources []Resource) error {
+func (c *client) applyRelease(ctx context.Context, namespace, releaseName string, resources []Resource, opts ApplyOpts) error {
 	oldRefs, err := loadInventory(ctx, c, namespace, releaseName)
 	if err != nil {
 		return fmt.Errorf("loading inventory: %w", err)
@@ -57,6 +58,13 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 		defaultNs = c.Namespace
 	}
 	orphaned := computeOrphaned(oldRefs, newRefs, defaultNs)
+	if err := checkEmptyRender(resources, orphaned); err != nil {
+		return err
+	}
+	prune, keep := splitPrunable(orphaned, opts.PruneNamespaces, opts.PruneCRDs)
+	for _, ref := range keep {
+		log.Printf("%s %s/%s (the release no longer renders it; pass %s to prune it)", color.YellowString("kept"), ref.Kind, ref.Name, pruneFlag(ref))
+	}
 
 	// Track old+new before touching the cluster: if apply fails halfway, the
 	// objects it already created stay in the inventory and a later run can
@@ -72,18 +80,58 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 		return fmt.Errorf("applying resources: %w", err)
 	}
 
-	if len(orphaned) > 0 {
-		log.Printf("%s %d orphaned resource(s)", color.HiRedString("pruning"), len(orphaned))
-		if err := c.del(ctx, orphaned); err != nil {
+	if len(prune) > 0 {
+		log.Printf("%s %d orphaned resource(s)", color.HiRedString("pruning"), len(prune))
+		if _, err := c.del(ctx, prune, releaseName); err != nil {
 			return fmt.Errorf("pruning orphaned resources: %w", err)
 		}
 	}
 
-	if err := saveInventory(ctx, c, namespace, releaseName, resources); err != nil {
+	// Kept objects stay in the inventory, so a later run with the opt-in
+	// flag can still prune them.
+	if err := saveInventoryRefs(ctx, c, namespace, releaseName, append(newRefs, keep...)); err != nil {
 		return fmt.Errorf("saving inventory: %w", err)
 	}
 
 	return nil
+}
+
+// checkEmptyRender refuses to prune everything because a render came out
+// empty (a wrong directory, a values file that turns everything off).
+func checkEmptyRender(resources []Resource, orphans []ResourceRef) error {
+	if len(resources) > 0 || len(orphans) == 0 {
+		return nil
+	}
+	return diag.List{{
+		Code:    diag.CodeEmptyRender,
+		Message: fmt.Sprintf("the render has no objects; applying it would prune all %d object(s) of the release", len(orphans)),
+		Hint:    "check the source directory and values; to remove the release on purpose, use `ct delete`",
+	}}
+}
+
+// splitPrunable separates the Namespaces and CRDs among refs, unless their
+// deletion is allowed: deleting either deletes everything inside it.
+func splitPrunable(refs []ResourceRef, namespaces, crds bool) (prune, keep []ResourceRef) {
+	for _, ref := range refs {
+		switch {
+		case isNamespaceResource(ref) && !namespaces, isCRD(ref) && !crds:
+			keep = append(keep, ref)
+		default:
+			prune = append(prune, ref)
+		}
+	}
+	return prune, keep
+}
+
+func isCRD(ref ResourceRef) bool {
+	return manifest.Group(ref.APIVersion) == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition"
+}
+
+func pruneFlag(ref ResourceRef) string {
+	if isCRD(ref) {
+		return "--prune-crds"
+	}
+	return "--prune-namespaces"
 }
 
 // ensureNamespace creates the namespace if it does not exist, tagging it with

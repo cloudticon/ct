@@ -323,7 +323,7 @@ func TestRunDevDelete_DeletesReleaseAndReportsCount(t *testing.T) {
 			"apiVersion": "v1", "kind": "Service",
 			"metadata": map[string]interface{}{"name": "web-svc", "namespace": "test-ns"},
 		},
-	})
+	}, k8s.ApplyOpts{})
 
 	stdout := &bytes.Buffer{}
 	require.NoError(t, runDevDelete(context.Background(), fake, "test-ns", RunOpts{

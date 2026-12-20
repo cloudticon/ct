@@ -134,6 +134,10 @@ func colorDiff(diff string) string {
 
 // planSummary is the one-line count of a plan.
 func planSummary(plan *k8s.Plan) string {
-	return fmt.Sprintf("Plan: %d to create, %d to change, %d to prune, %d unchanged.",
+	s := fmt.Sprintf("Plan: %d to create, %d to change, %d to prune, %d unchanged",
 		plan.Count(k8s.ActionCreate), plan.Count(k8s.ActionChange), plan.Count(k8s.ActionPrune), plan.Count(k8s.ActionNone))
+	if kept := plan.Count(k8s.ActionKeep); kept > 0 {
+		s += fmt.Sprintf(", %d kept (not pruned)", kept)
+	}
+	return s + "."
 }

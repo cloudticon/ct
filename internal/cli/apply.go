@@ -21,6 +21,7 @@ type applyOpts struct {
 	context         string
 	createNamespace bool
 	dryRun          bool
+	k8s.ApplyOpts
 }
 
 var resolveSourceDirForApply = resolveSourceDir
@@ -46,6 +47,8 @@ func newApplyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "re-download the remote source and imported packages instead of using ~/.ct/cache")
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context to use (required when stdin is not a terminal)")
 	cmd.Flags().BoolVar(&opts.createNamespace, "create-namespace", false, "create namespace if it does not exist")
+	cmd.Flags().BoolVar(&opts.PruneNamespaces, "prune-namespaces", false, "prune Namespaces the release no longer renders (kept by default: deleting one deletes everything in it)")
+	cmd.Flags().BoolVar(&opts.PruneCRDs, "prune-crds", false, "prune CustomResourceDefinitions the release no longer renders (kept by default: deleting one deletes all its objects)")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "check every object with the API server and print what would be created, changed and pruned, without writing anything")
 
 	return cmd
@@ -86,7 +89,7 @@ func runApply(cmd *cobra.Command, releaseName, source string, opts applyOpts) er
 		return clusterError(err)
 	}
 
-	if err := cluster.ApplyRelease(cmd.Context(), opts.namespace, releaseName, resources); err != nil {
+	if err := cluster.ApplyRelease(cmd.Context(), opts.namespace, releaseName, resources, opts.ApplyOpts); err != nil {
 		return clusterError(applyError(err, where))
 	}
 
@@ -117,7 +120,7 @@ func renderForApply(releaseName, source string, opts *applyOpts) ([]k8s.Resource
 // planRelease asks the cluster what apply would do and turns rejections of
 // any number of objects into diagnostics.
 func planRelease(ctx context.Context, cluster k8s.Cluster, releaseName string, resources []k8s.Resource, where origins, opts applyOpts) (*k8s.Plan, error) {
-	plan, err := cluster.PlanRelease(ctx, opts.namespace, releaseName, resources, k8s.PlanOpts{CreateNamespace: opts.createNamespace})
+	plan, err := cluster.PlanRelease(ctx, opts.namespace, releaseName, resources, k8s.PlanOpts{CreateNamespace: opts.createNamespace, ApplyOpts: opts.ApplyOpts})
 	if err != nil {
 		return nil, clusterError(planError(err, where))
 	}

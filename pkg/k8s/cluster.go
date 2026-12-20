@@ -8,6 +8,28 @@ import (
 	"k8s.io/client-go/tools/remotecommand"
 )
 
+// ApplyOpts configures ApplyRelease.
+type ApplyOpts struct {
+	// Adopt takes over existing objects that do not carry the release's
+	// instance label (created by hand, another tool or another release).
+	Adopt bool
+	// ForceConflicts takes over fields another field manager owns.
+	ForceConflicts bool
+	// PruneNamespaces and PruneCRDs allow pruning Namespaces and
+	// CustomResourceDefinitions the release no longer renders; without them
+	// those are kept (deleting either removes everything inside).
+	PruneNamespaces bool
+	PruneCRDs       bool
+}
+
+// DeleteOpts configures DeleteRelease and PlanDelete.
+type DeleteOpts struct {
+	// DeleteNamespaces and DeleteCRDs allow deleting the release's
+	// Namespaces and CustomResourceDefinitions, which are kept otherwise.
+	DeleteNamespaces bool
+	DeleteCRDs       bool
+}
+
 // Selector matches workload pods by label equality (k=v AND k2=v2).
 type Selector = map[string]string
 
@@ -49,15 +71,15 @@ type LiveOpts struct {
 // for live, or Fake.DefaultNamespace for fake).
 type Cluster interface {
 	// Release lifecycle.
-	ApplyRelease(ctx context.Context, ns, release string, resources []Resource) error
+	ApplyRelease(ctx context.Context, ns, release string, resources []Resource, opts ApplyOpts) error
 	// PlanRelease reports what ApplyRelease would create, change and prune,
 	// using the API server's dry run; it writes nothing, inventory included.
 	PlanRelease(ctx context.Context, ns, release string, resources []Resource, opts PlanOpts) (*Plan, error)
-	DeleteRelease(ctx context.Context, ns, release string) (deleted int, err error)
+	DeleteRelease(ctx context.Context, ns, release string, opts DeleteOpts) (deleted int, err error)
 	// PlanDelete returns the resources DeleteRelease would remove, in deletion
 	// order, and the namespace the inventory was looked up in. It changes
 	// nothing; an unknown release yields no resources.
-	PlanDelete(ctx context.Context, ns, release string) (resources []ResourceRef, namespace string, err error)
+	PlanDelete(ctx context.Context, ns, release string, opts DeleteOpts) (resources []ResourceRef, namespace string, err error)
 	ListReleases(ctx context.Context, ns string, allNamespaces bool) ([]ReleaseInfo, error)
 	EnsureNamespace(ctx context.Context, ns string) error
 

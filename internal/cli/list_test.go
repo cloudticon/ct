@@ -68,7 +68,7 @@ func seedRelease(t *testing.T, fake *k8stest.Fake, ns, name string, count int) {
 			"metadata":   map[string]interface{}{"name": fmtName(name, i), "namespace": ns},
 		})
 	}
-	require.NoError(t, fake.ApplyRelease(context.Background(), ns, name, res))
+	require.NoError(t, fake.ApplyRelease(context.Background(), ns, name, res, k8s.ApplyOpts{}))
 }
 
 func fmtName(prefix string, i int) string {
@@ -189,18 +189,18 @@ func (e *errCluster) ListReleases(ctx context.Context, ns string, allNs bool) ([
 	return e.Cluster.ListReleases(ctx, ns, allNs)
 }
 
-func (e *errCluster) ApplyRelease(ctx context.Context, ns, release string, resources []k8s.Resource) error {
+func (e *errCluster) ApplyRelease(ctx context.Context, ns, release string, resources []k8s.Resource, opts k8s.ApplyOpts) error {
 	if e.applyErr != nil {
 		return e.applyErr
 	}
-	return e.Cluster.ApplyRelease(ctx, ns, release, resources)
+	return e.Cluster.ApplyRelease(ctx, ns, release, resources, opts)
 }
 
-func (e *errCluster) DeleteRelease(ctx context.Context, ns, release string) (int, error) {
+func (e *errCluster) DeleteRelease(ctx context.Context, ns, release string, opts k8s.DeleteOpts) (int, error) {
 	if e.deleteErr != nil {
 		return 0, e.deleteErr
 	}
-	return e.Cluster.DeleteRelease(ctx, ns, release)
+	return e.Cluster.DeleteRelease(ctx, ns, release, opts)
 }
 
 func (e *errCluster) EnsureNamespace(ctx context.Context, ns string) error {

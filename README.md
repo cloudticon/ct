@@ -307,7 +307,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, or `error` for anything else):
 
 ```json
 {
@@ -440,6 +440,12 @@ ct delete my-app -n production --dry-run   # list what would be deleted, change 
 ```
 
 `ct apply` uses server-side apply (field manager `ct`) in Helm's install order. Custom resources wait until the API server serves a CRD applied in the same run. Each release keeps an inventory in the ConfigMap `ct-inventory-<release>` (labels `app.kubernetes.io/managed-by=ct`, `ct.cloudticon.com/instance=<release>`); objects that disappear from the code are pruned on the next apply, including objects created by an apply that failed halfway.
+
+Prune and `ct delete` treat the inventory as a hint, not as authority:
+
+- each object is read first and deleted only if its `ct.cloudticon.com/instance` label names the release, with a UID precondition, so an object someone re-created in the meantime, or one that belongs to another release or tool, is left in place;
+- Namespaces and CustomResourceDefinitions are never pruned or deleted without `--prune-namespaces` / `--prune-crds` (apply) or `--delete-namespaces` / `--delete-crds` (delete): deleting one deletes everything in it. Kept objects stay in the inventory, and the plan shows them as `keep`;
+- an empty render that would prune the release fails with `empty-render`; remove a release on purpose with `ct delete`.
 
 When the cluster rejects an object, the error names the object and points at the line in your code that registered it, like a validation error:
 
@@ -611,6 +617,8 @@ ct apply <name> <dir|repo> [flags]
       --context string        kubeconfig context to use (required when stdin is not a terminal)
       --create-namespace      create the namespace if it does not exist
       --dry-run               check every object with the API server and print what would change; write nothing
+      --prune-namespaces      prune Namespaces the release no longer renders (kept by default)
+      --prune-crds            prune CRDs the release no longer renders (kept by default)
 
 ct diff <name> <dir|repo> [flags]
   (apply flags, except --dry-run, with)
@@ -619,6 +627,8 @@ ct diff <name> <dir|repo> [flags]
 ct delete <name> [flags]
   -n, --namespace string      namespace holding the release inventory
       --context string        kubeconfig context to use (required when stdin is not a terminal)
+      --delete-namespaces     also delete the release's Namespaces (kept by default)
+      --delete-crds           also delete the release's CRDs (kept by default)
 
 ct explain <Kind>[.<field>...] [flags]
       --api-version string    apiVersion of the kind when it is served under several
