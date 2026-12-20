@@ -31,6 +31,9 @@ func TestCodes_Stable(t *testing.T) {
 		"CodeUsage":                "usage",
 		"CodeMemoryLimit":          "memory-limit",
 		"CodeImportOutsidePackage": "import-outside-package",
+		"CodeLockMismatch":         "lock-mismatch",
+		"CodePackageHashMismatch":  "package-hash-mismatch",
+		"CodeCTVersionMismatch":    "ct-version-mismatch",
 	}, map[string]string{
 		"CodeError":                diag.CodeError,
 		"CodeSyntax":               diag.CodeSyntax,
@@ -52,5 +55,8 @@ func TestCodes_Stable(t *testing.T) {
 		"CodeUsage":                diag.CodeUsage,
 		"CodeMemoryLimit":          diag.CodeMemoryLimit,
 		"CodeImportOutsidePackage": diag.CodeImportOutsidePackage,
+		"CodeLockMismatch":         diag.CodeLockMismatch,
+		"CodePackageHashMismatch":  diag.CodePackageHashMismatch,
+		"CodeCTVersionMismatch":    diag.CodeCTVersionMismatch,
 	})
 }

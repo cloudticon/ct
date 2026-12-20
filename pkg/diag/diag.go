@@ -43,6 +43,16 @@ const (
 	// parent path, an absolute path, a symlink pointing out) or names a file
 	// type ct does not load.
 	CodeImportOutsidePackage = "import-outside-package"
+	// CodeLockMismatch: ct.lock is missing, invalid, or does not match the
+	// imports (an import not pinned, a pin nothing uses, a package not
+	// vendored).
+	CodeLockMismatch = "lock-mismatch"
+	// CodePackageHashMismatch: a package's files differ from the hash
+	// ct.lock pins.
+	CodePackageHashMismatch = "package-hash-mismatch"
+	// CodeCTVersionMismatch: the running ct is not the version ct.lock
+	// requires.
+	CodeCTVersionMismatch = "ct-version-mismatch"
 )
 
 // Frame is a position in a .ct/.ts source file.
