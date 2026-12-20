@@ -43,11 +43,9 @@ type Transpiler struct {
 	roots map[string]bool
 	// inputs are the real paths of the files the last Bundle loaded.
 	inputs map[string]bool
-	// requests are the package imports of the last Bundle; pkgURLs maps each
-	// resolved package directory to the URL that resolved to it, so an
-	// import can be attributed to the package it is in.
+	// requests are the package imports of the last Bundle, with Importer
+	// still the importing file's path (see bundleConflicts).
 	requests []packages.Request
-	pkgURLs  map[string]string
 }
 
 // MarkFresh records that a package URL was already re-downloaded in this run
@@ -101,10 +99,7 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	if len(result.OutputFiles) == 0 {
 		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
 	}
-	t.mu.Lock()
-	conflicts := packages.Conflicts(t.requests)
-	t.mu.Unlock()
-	if len(conflicts) > 0 {
+	if conflicts := t.bundleConflicts(); len(conflicts) > 0 {
 		return "", conflicts
 	}
 	return string(result.OutputFiles[0].Contents), nil
@@ -114,35 +109,51 @@ func (t *Transpiler) resetRequests() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.requests = nil
-	t.pkgURLs = map[string]string{}
 }
 
 // recordRequest notes that importer (a file path) asked for url and got
-// pkgDir. The importer is named by the package whose directory holds it,
-// the innermost one, or packages.MainPackage.
+// pkgDir. Importers are named by package only after the build
+// (bundleConflicts): esbuild resolves in parallel, so the URLs that share a
+// directory are known only once every import is resolved.
 func (t *Transpiler) recordRequest(url, pkgDir, importer string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.pkgURLs == nil {
-		t.pkgURLs = map[string]string{}
-	}
-	by, byDir := packages.MainPackage, ""
-	for dir, u := range t.pkgURLs {
-		rel, err := filepath.Rel(dir, importer)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			continue
+	t.requests = append(t.requests, packages.Request{URL: url, Dir: pkgDir, Importer: importer})
+}
+
+// bundleConflicts names each recorded importer by the package whose
+// directory holds it (the innermost one) or packages.MainPackage, and
+// returns the version conflicts. When several URLs resolved to one
+// directory, the package is named by the lowest of them (packages.CompareURLs),
+// so the names do not depend on the order esbuild resolved them in.
+func (t *Transpiler) bundleConflicts() diag.List {
+	t.mu.Lock()
+	reqs := slices.Clone(t.requests)
+	t.mu.Unlock()
+
+	dirURL := map[string]string{}
+	for _, r := range reqs {
+		if u, ok := dirURL[r.Dir]; !ok || packages.CompareURLs(r.URL, u) < 0 {
+			dirURL[r.Dir] = r.URL
 		}
-		if len(dir) > len(byDir) || (len(dir) == len(byDir) && dir < byDir) {
-			by, byDir = u, dir
+	}
+	for i, r := range reqs {
+		by, byDir := packages.MainPackage, ""
+		for dir, u := range dirURL {
+			rel, err := filepath.Rel(dir, r.Importer)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				continue
+			}
+			if len(dir) > len(byDir) || (len(dir) == len(byDir) && dir < byDir) {
+				by, byDir = u, dir
+			}
 		}
+		if ref, err := cache.ParsePackageURL(by); err == nil {
+			by = ref.Display()
+		}
+		reqs[i].Importer = by
 	}
-	if ref, err := cache.ParsePackageURL(by); err == nil {
-		by = ref.Display()
-	}
-	if _, ok := t.pkgURLs[pkgDir]; !ok {
-		t.pkgURLs[pkgDir] = url
-	}
-	t.requests = append(t.requests, packages.Request{URL: url, Dir: pkgDir, Importer: by})
+	return packages.Conflicts(reqs)
 }
 
 func (t *Transpiler) buildOptions(entry, baseDir string) api.BuildOptions {

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -646,9 +647,19 @@ func dirPackageCache(t *testing.T, gatewayV1 string) *cache.Cache {
 	return &cache.Cache{
 		Dir: t.TempDir(),
 		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			// esbuild calls the fetcher on its own goroutines: no t.FailNow here.
 			assert.Equal(t, "gateway-api/v1.2.1", ref.GitRef())
-			writeTS(t, filepath.Join(dir, "gateway-api"), "v1.ts", gatewayV1)
-			writeTS(t, filepath.Join(dir, "istio"), "index.ts", `export const secret = "istio";`)
+			for name, src := range map[string]string{
+				filepath.Join("gateway-api", "v1.ts"): gatewayV1,
+				filepath.Join("istio", "index.ts"):    `export const secret = "istio";`,
+			} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+					return "", err
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+					return "", err
+				}
+			}
 			return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
 		},
 	}
@@ -687,9 +698,15 @@ func versionedCache(t *testing.T, files map[string]string) *cache.Cache {
 	return &cache.Cache{
 		Dir: t.TempDir(),
 		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			// esbuild calls the fetcher on its own goroutines: no t.FailNow here.
 			src, ok := files[ref.Display()]
-			require.True(t, ok, "unexpected fetch of %s", ref.Display())
-			writeTS(t, dir, "index.ts", src)
+			if !ok {
+				t.Errorf("unexpected fetch of %s", ref.Display())
+				return "", fmt.Errorf("unexpected fetch of %s", ref.Display())
+			}
+			if err := os.WriteFile(filepath.Join(dir, "index.ts"), []byte(src), 0o644); err != nil {
+				return "", err
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if commits[ref.Display()] == "" {
@@ -746,4 +763,38 @@ func TestBundle_ConflictRequestsResetPerBundle(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tr.Bundle(filepath.Join(dir, "b.ct"))
 	require.NoError(t, err)
+}
+
+func TestBundle_ConflictImporterIsStableWhenURLsShareADir(t *testing.T) {
+	dir := t.TempDir()
+	// lib@v1 and lib@v1.0.0 are pinned to one directory (one commit).
+	libDir := filepath.Join(t.TempDir(), "lib")
+	writeTS(t, libDir, "index.ts", `import { kind } from "github.com/o/k8s@v1.33.2"; export const lib = kind;`)
+	oldK8s, newK8s := filepath.Join(t.TempDir(), "k8s-old"), filepath.Join(t.TempDir(), "k8s-new")
+	writeTS(t, oldK8s, "index.ts", `export const kind = "old";`)
+	writeTS(t, newK8s, "index.ts", `export const kind = "new";`)
+	writeTS(t, dir, "main.ct", `import { lib as a } from "github.com/o/lib@v1.0.0";
+import { lib as b } from "github.com/o/lib@v1";
+import { kind } from "github.com/o/k8s@v1.35.0";
+console.log(a, b, kind);`)
+	dirs := map[string]string{
+		"https://github.com/o/lib@v1":      libDir,
+		"https://github.com/o/lib@v1.0.0":  libDir,
+		"https://github.com/o/k8s@v1.33.2": oldK8s,
+		"https://github.com/o/k8s@v1.35.0": newK8s,
+	}
+	tr := engine.NewTranspiler(dir)
+	tr.Resolve = func(url string) (string, error) {
+		if d, ok := dirs[url]; ok {
+			return d, nil
+		}
+		return "", fmt.Errorf("unexpected %s", url)
+	}
+	for range 30 {
+		_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+		var list diag.List
+		require.ErrorAs(t, err, &list)
+		require.Len(t, list, 1)
+		assert.Equal(t, "package github.com/o/k8s is imported at 2 versions: v1.33.2 (by github.com/o/lib@v1), v1.35.0 (by main package)", list[0].Message)
+	}
 }

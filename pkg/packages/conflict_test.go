@@ -1,6 +1,7 @@
 package packages_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/diag"
@@ -53,4 +54,24 @@ func TestConflicts_SortedByModuleAndDirPackages(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Contains(t, got[0].Message, "package github.com/o/crds/gateway-api ")
 	assert.Contains(t, got[1].Message, "package github.com/o/z ")
+}
+
+func TestCompareURLs(t *testing.T) {
+	urls := []string{
+		"https://github.com/o/lib@master",
+		"https://github.com/o/lib@v1.10.0",
+		"https://github.com/o/lib@v1.0.0",
+		"not a url",
+		"https://github.com/o/lib@v1",
+		"https://github.com/o/lib@v1.9.0",
+	}
+	slices.SortFunc(urls, packages.CompareURLs)
+	assert.Equal(t, []string{
+		"https://github.com/o/lib@v1",
+		"https://github.com/o/lib@v1.0.0",
+		"https://github.com/o/lib@v1.9.0",
+		"https://github.com/o/lib@v1.10.0",
+		"https://github.com/o/lib@master",
+		"not a url",
+	}, urls)
 }

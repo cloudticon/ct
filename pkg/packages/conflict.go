@@ -89,6 +89,25 @@ func compareVersions(a, b string) int {
 	return strings.Compare(a, b)
 }
 
+// CompareURLs orders package URLs by version (as in a version-conflict
+// diagnostic), then by the URL itself. URLs that do not parse sort last.
+func CompareURLs(a, b string) int {
+	ra, errA := cache.ParsePackageURL(a)
+	rb, errB := cache.ParsePackageURL(b)
+	switch {
+	case errA != nil && errB != nil:
+		return strings.Compare(a, b)
+	case errA != nil:
+		return 1
+	case errB != nil:
+		return -1
+	}
+	if c := compareVersions(ra.Version, rb.Version); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
 func displayVersion(v string) string {
 	if v == "" {
 		return "(no version)"
