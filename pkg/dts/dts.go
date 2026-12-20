@@ -81,6 +81,7 @@ func Globals(operator bool) string {
 	buf.WriteString("  readonly name: string;\n")
 	buf.WriteString("  readonly namespace: string;\n")
 	buf.WriteString("};\n")
+	buf.WriteString(HashedNameDecl)
 
 	if operator {
 		buf.WriteString("\ndeclare function getStatus<T>(resource: T): any;\n")
@@ -183,3 +184,8 @@ func writeStringLiteralUnion(buf *strings.Builder, typeName string, values []str
 	}
 	buf.WriteString(";\n")
 }
+
+// HashedNameDecl declares the hashedName runtime global, for globals.d.ts and
+// the content mapper's prelude.
+const HashedNameDecl = "/** name plus kustomize's configMapGenerator suffix for this content: a changed ConfigMap gets a new name and its pods roll. */\n" +
+	"declare function hashedName(name: string, data?: Record<string, string>, binaryData?: Record<string, string>): string;\n"

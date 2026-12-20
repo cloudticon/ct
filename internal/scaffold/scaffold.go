@@ -97,6 +97,9 @@ Each diagnostic carries one of these codes (stable; tools match them):
 - ` + "`Release.name`" + ` is the first argument of ` + "`ct template`" + `/` + "`apply`" + ` (for ` + "`ct check`" + `:
   ` + "`--name`" + `, default the directory name); ` + "`Release.namespace`" + ` is ` + "`-n`" + `
   (default ` + "`default`" + `). Use them instead of hardcoding names and namespaces.
+- A ConfigMap the pods read should be named with ` + "`hashedName(name, data)`" + ` and
+  referenced by that name: a changed value then renames it and rolls the pods
+  (the same names as kustomize's configMapGenerator).
 - Without a terminal (CI, agents) ` + "`apply`, `delete`, `diff` and `dev`" + ` require
   ` + "`--context <name>`" + `. Never rely on the default kubeconfig context.
 - Validation uses the Kubernetes types built into ct. Pass ` + "`--validate=false`" + `

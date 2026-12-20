@@ -42,6 +42,7 @@ func TestTypesCmd_GeneratesFiles(t *testing.T) {
 	assert.Contains(t, content, "declare const Release")
 	assert.Contains(t, content, "readonly name: string")
 	assert.Contains(t, content, "readonly namespace: string")
+	assert.Contains(t, content, "declare function hashedName(name: string, data?: Record<string, string>, binaryData?: Record<string, string>): string;")
 	assert.NotContains(t, content, "getStatus")
 }
 

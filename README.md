@@ -263,6 +263,13 @@ if (Values.redis?.enabled) {
 | `Values` | merged values (files + `--set`); reading a key none of them declares is an error |
 | `Release.name` | the release name given to `ct template`/`ct apply` |
 | `Release.namespace` | the `-n` namespace (empty if not set) |
+| `hashedName(name, data?, binaryData?)` | `name` plus a suffix derived from the ConfigMap content, the same as kustomize's `configMapGenerator` gives (`quokka-env-69fkffhc5k`). Name a ConfigMap with it and reference that name in the pods: a changed value renames the ConfigMap and rolls the pods. Values must be strings. |
+
+```typescript
+const data = { LOG_LEVEL: "info", PUBLIC_URL: Values.publicUrl };
+const env = configMap({ name: hashedName("app-env", data), data });
+// ... envFrom: [{ configMapRef: { name: env.metadata.name } }]
+```
 
 Rendering is deterministic: the same sources and values give the same bytes on every machine. `Date` always sees 1970-01-01T00:00:00Z in UTC, `Math.random()` returns the same sequence on every run, and a script gets its own copy of `Values`, so writing to it changes nothing outside the render.
 
@@ -586,7 +593,7 @@ ct types . --output ./types
 ct types . --dev           # dev.d.ts for dev.ct
 ```
 
-`values.d.ts` holds a `CtValues` interface inferred from your values file; `globals.d.ts` declares `Values` and `Release`. The command also caches URL imports so the editor resolves them offline.
+`values.d.ts` holds a `CtValues` interface inferred from your values file; `globals.d.ts` declares `Values`, `Release` and `hashedName`. The command also caches URL imports so the editor resolves them offline.
 
 ## CLI reference
 

@@ -127,7 +127,8 @@ func (p *Project) Download(url string) error {
 	return err
 }
 
-const releaseDecl = "declare const Release: { readonly name: string; readonly namespace: string };\n"
+// releaseDecl declares the runtime globals every file sees besides Values.
+var releaseDecl = "declare const Release: { readonly name: string; readonly namespace: string };\n" + dts.HashedNameDecl
 
 // Prelude returns the module-scoped declarations prepended to file: Values
 // typed from the project's values file, Release and, in dev.ct, the dev

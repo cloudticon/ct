@@ -315,6 +315,7 @@ func TestPrelude_NoProject(t *testing.T) {
 	assert.True(t, strings.HasPrefix(s, "export {};\n"))
 	assert.Contains(t, s, "declare const Values: Readonly<Record<string, unknown>>;\n")
 	assert.Contains(t, s, "declare const Release:")
+	assert.Contains(t, s, "declare function hashedName(name: string")
 	assert.NotContains(t, s, "declare function dev")
 }
 
