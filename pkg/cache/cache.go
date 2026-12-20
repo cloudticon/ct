@@ -77,14 +77,37 @@ func (r *PackageRef) CacheKey() string {
 	return filepath.Join(r.Host, r.Owner, r.Repo+"@"+version)
 }
 
-// packageDir is where a package lives in the cache. It refuses paths that
-// would land outside the cache directory.
-func packageDir(ref *PackageRef) (string, error) {
-	cacheBase, err := CacheDir()
-	if err != nil {
-		return "", err
+// Cache is a package cache rooted at Dir. The zero value is not usable;
+// use Default or set Dir.
+type Cache struct {
+	Dir string
+}
+
+// Default is the cache in $CT_CACHE_DIR, or ~/.ct/cache when that is unset.
+// The environment is read on every call, so tests and callers can change it.
+func Default() (*Cache, error) {
+	if dir := os.Getenv("CT_CACHE_DIR"); dir != "" {
+		return &Cache{Dir: dir}, nil
 	}
-	dir := filepath.Join(cacheBase, ref.CacheKey())
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil, fmt.Errorf("no package cache directory: set CT_CACHE_DIR (the home directory is unknown)")
+	}
+	return &Cache{Dir: filepath.Join(home, ".ct", "cache")}, nil
+}
+
+// PackageDir is where a package lives in the cache. It refuses paths that
+// would land outside the cache directory.
+func (c *Cache) PackageDir(ref *PackageRef) (string, error) {
+	return c.keyDir(ref, ref.CacheKey())
+}
+
+func (c *Cache) keyDir(ref *PackageRef, key string) (string, error) {
+	if c == nil || c.Dir == "" {
+		return "", errors.New("package cache directory is not set")
+	}
+	cacheBase := c.Dir
+	dir := filepath.Join(cacheBase, key)
 	if rel, err := filepath.Rel(cacheBase, dir); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("package %s resolves outside the cache directory", ref.GitURL())
 	}
@@ -105,23 +128,42 @@ func (r *PackageRef) GitURL() string {
 	return "https://" + path.Join(r.Host, r.Owner, r.Repo) + ".git"
 }
 
+// CacheDir is the directory of the default cache.
 func CacheDir() (string, error) {
-	home, err := os.UserHomeDir()
+	c, err := Default()
 	if err != nil {
-		return "", fmt.Errorf("resolving home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".ct", "cache"), nil
+	return c.Dir, nil
+}
+
+// Resolve resolves a package in the default cache.
+func Resolve(rawURL string) (string, error) {
+	c, err := Default()
+	if err != nil {
+		return "", err
+	}
+	return c.Resolve(rawURL)
+}
+
+// Invalidate removes a package from the default cache.
+func Invalidate(rawURL string) error {
+	c, err := Default()
+	if err != nil {
+		return err
+	}
+	return c.Invalidate(rawURL)
 }
 
 // Resolve returns the local directory for a cached package.
 // If the package is not cached, it is downloaded first.
-func Resolve(rawURL string) (string, error) {
+func (c *Cache) Resolve(rawURL string) (string, error) {
 	ref, err := ParsePackageURL(rawURL)
 	if err != nil {
 		return "", err
 	}
 
-	pkgDir, err := packageDir(ref)
+	pkgDir, err := c.PackageDir(ref)
 	if err != nil {
 		return "", err
 	}
@@ -138,13 +180,13 @@ func Resolve(rawURL string) (string, error) {
 }
 
 // Invalidate removes cached package directory for the provided package URL.
-func Invalidate(rawURL string) error {
+func (c *Cache) Invalidate(rawURL string) error {
 	ref, err := ParsePackageURL(rawURL)
 	if err != nil {
 		return err
 	}
 
-	pkgDir, err := packageDir(ref)
+	pkgDir, err := c.PackageDir(ref)
 	if err != nil {
 		return err
 	}

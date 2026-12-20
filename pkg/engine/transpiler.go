@@ -22,6 +22,9 @@ type Transpiler struct {
 	// trusting the cache; branch versions like @master otherwise stay at
 	// whatever was fetched first.
 	RefreshPackages bool
+	// Cache is where imported packages are downloaded to; nil means
+	// cache.Default() ($CT_CACHE_DIR or ~/.ct/cache).
+	Cache *cache.Cache
 
 	mu        sync.Mutex
 	refreshed map[string]bool
@@ -149,8 +152,12 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 	// re-download under one lock so no resolver hands out a directory that
 	// another one is deleting.
 	resolve := func(url string) (string, error) {
+		c, err := t.packageCache()
+		if err != nil {
+			return "", err
+		}
 		if !t.RefreshPackages {
-			return cache.Resolve(url)
+			return c.Resolve(url)
 		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -159,11 +166,11 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 		}
 		if !t.refreshed[url] {
 			t.refreshed[url] = true
-			if err := cache.Invalidate(url); err != nil {
+			if err := c.Invalidate(url); err != nil {
 				return "", err
 			}
 		}
-		return cache.Resolve(url)
+		return c.Resolve(url)
 	}
 
 	return api.Plugin{
@@ -202,6 +209,13 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 				})
 		},
 	}
+}
+
+func (t *Transpiler) packageCache() (*cache.Cache, error) {
+	if t.Cache != nil {
+		return t.Cache, nil
+	}
+	return cache.Default()
 }
 
 var entryExtensions = [...]string{".ts", ".ct"}

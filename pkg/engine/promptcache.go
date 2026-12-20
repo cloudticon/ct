@@ -21,16 +21,20 @@ type PromptCache struct {
 
 // NewPromptCache creates a cache file at ~/.ct/prompt_cache/<project-hash>.json.
 func NewPromptCache(projectDir string) (*PromptCache, error) {
-	hash := sha256.Sum256([]byte(projectDir))
-	hexHash := hex.EncodeToString(hash[:8])
-
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("getting home dir: %w", err)
 	}
+	return NewPromptCacheIn(filepath.Join(homeDir, ".ct", "prompt_cache"), projectDir)
+}
+
+// NewPromptCacheIn creates a cache file at <cacheDir>/<project-hash>.json,
+// for callers that keep ct state somewhere other than the home directory.
+func NewPromptCacheIn(cacheDir, projectDir string) (*PromptCache, error) {
+	hash := sha256.Sum256([]byte(projectDir))
+	hexHash := hex.EncodeToString(hash[:8])
 
 	// Answers may be secrets: keep the cache private to the user.
-	cacheDir := filepath.Join(homeDir, ".ct", "prompt_cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating cache dir: %w", err)
 	}

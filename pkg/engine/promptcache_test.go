@@ -202,3 +202,14 @@ func TestPromptCache_FileIsPrivate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, info.Mode().Perm()&0o077, "prompt cache must not be readable by other users, got %v", info.Mode().Perm())
 }
+
+func TestNewPromptCacheIn_NeedsNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	dir := filepath.Join(t.TempDir(), "prompts")
+	c, err := engine.NewPromptCacheIn(dir, "/project")
+	require.NoError(t, err)
+	require.NoError(t, c.Set("q", "a"))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}

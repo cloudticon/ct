@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloudticon/ct/pkg/cache"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/stretchr/testify/assert"
@@ -585,4 +586,21 @@ console.log(webbApp);
 	assert.Contains(t, d.Hint, "exports: dbApp, webApp")
 	assert.Equal(t, "main.ct", d.File)
 	assert.Equal(t, 1, d.Line)
+}
+
+func TestBundle_UsesTranspilerCacheWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("CT_CACHE_DIR", "")
+	cacheDir := t.TempDir()
+	writeTS(t, filepath.Join(cacheDir, "github.com", "someone", "my-pkg@v1"), "index.ts", `export const hello = "from-cache";`)
+
+	dir := t.TempDir()
+	entry := filepath.Join(dir, "main.ct")
+	writeTS(t, dir, "main.ct", `import { hello } from "github.com/someone/my-pkg@v1"; console.log(hello);`)
+
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = &cache.Cache{Dir: cacheDir}
+	js, err := tr.Bundle(entry)
+	require.NoError(t, err)
+	assert.Contains(t, js, "from-cache")
 }
