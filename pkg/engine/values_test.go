@@ -310,3 +310,32 @@ func TestLoadValues_SetWithoutEqualsHasExample(t *testing.T) {
 	assert.Equal(t, diag.CodeValues, list[0].Code)
 	assert.Contains(t, list[0].Hint, "--set replicas=3")
 }
+
+func TestDetectValuesFile(t *testing.T) {
+	write := func(dir, name string) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o644))
+	}
+
+	t.Run("none", func(t *testing.T) {
+		assert.Equal(t, "", engine.DetectValuesFile(t.TempDir()))
+	})
+	t.Run("json_preferred", func(t *testing.T) {
+		dir := t.TempDir()
+		write(dir, "values.yml")
+		write(dir, "values.yaml")
+		write(dir, "values.json")
+		assert.Equal(t, filepath.Join(dir, "values.json"), engine.DetectValuesFile(dir))
+	})
+	t.Run("yaml_before_yml", func(t *testing.T) {
+		dir := t.TempDir()
+		write(dir, "values.yml")
+		write(dir, "values.yaml")
+		assert.Equal(t, filepath.Join(dir, "values.yaml"), engine.DetectValuesFile(dir))
+	})
+	t.Run("directory_ignored", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "values.json"), 0o755))
+		write(dir, "values.yml")
+		assert.Equal(t, filepath.Join(dir, "values.yml"), engine.DetectValuesFile(dir))
+	})
+}

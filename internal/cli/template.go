@@ -233,7 +233,7 @@ var renderTimeout = time.Minute
 // sources too. A base file that is also passed with -f is not loaded twice.
 func resolveValuesFiles(dir string, explicit []string) []string {
 	var files []string
-	base := detectValuesFile(dir)
+	base := engine.DetectValuesFile(dir)
 	if base != "" {
 		files = append(files, base)
 	}
@@ -265,16 +265,6 @@ func sameFile(a, b string) bool {
 		return false
 	}
 	return os.SameFile(ia, ib)
-}
-
-func detectValuesFile(dir string) string {
-	for _, name := range []string{"values.json", "values.yaml", "values.yml"} {
-		path := filepath.Join(dir, name)
-		if fileExists(path) {
-			return path
-		}
-	}
-	return ""
 }
 
 func fileExists(path string) bool {

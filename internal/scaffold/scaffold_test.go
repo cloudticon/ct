@@ -30,7 +30,7 @@ func TestInit_CreatesStarterFiles(t *testing.T) {
 	_, err := scaffold.Init(dir, scaffold.Options{})
 	require.NoError(t, err)
 
-	for _, name := range []string{"main.ct", "values.json", "AGENTS.md", "CLAUDE.md"} {
+	for _, name := range []string{"main.ct", "values.json", "AGENTS.md", "CLAUDE.md", ".gitattributes"} {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)
 		require.NoError(t, err, "file should exist: %s", name)
@@ -86,7 +86,7 @@ func TestInit_ForceOverwrites(t *testing.T) {
 	written, err := scaffold.Init(dir, scaffold.Options{Force: true})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"main.ct", "values.json", "AGENTS.md", "CLAUDE.md"}, written)
+	assert.Equal(t, []string{"main.ct", "values.json", "AGENTS.md", "CLAUDE.md", ".gitattributes"}, written)
 	content, _ := os.ReadFile(filepath.Join(dir, "main.ct"))
 	assert.Contains(t, string(content), "webApp(")
 }
@@ -113,7 +113,7 @@ func TestInit_KeepsAnExistingAgentsMd(t *testing.T) {
 
 	written, err := scaffold.Init(dir, scaffold.Options{})
 	require.NoError(t, err, "an existing AGENTS.md doesn't block init")
-	assert.Equal(t, []string{"main.ct", "values.json", "CLAUDE.md"}, written)
+	assert.Equal(t, []string{"main.ct", "values.json", "CLAUDE.md", ".gitattributes"}, written)
 
 	_, err = scaffold.Init(dir, scaffold.Options{Force: true})
 	require.NoError(t, err)
@@ -203,4 +203,29 @@ func TestAgentsMd_ListsEveryDiagnosticCode(t *testing.T) {
 	} {
 		assert.True(t, strings.Contains(agents, "`"+code+"`"), "AGENTS.md does not list %s", code)
 	}
+}
+
+func TestInit_WritesGitattributes(t *testing.T) {
+	dir := t.TempDir()
+
+	_, err := scaffold.Init(dir, scaffold.Options{})
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(filepath.Join(dir, ".gitattributes"))
+	require.NoError(t, err)
+	assert.Equal(t, "*.ct linguist-language=TypeScript\n", string(content))
+}
+
+func TestInit_KeepsAnExistingGitattributes(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("* text=auto\n"), 0o644))
+
+	written, err := scaffold.Init(dir, scaffold.Options{})
+	require.NoError(t, err)
+	assert.NotContains(t, written, ".gitattributes")
+
+	_, err = scaffold.Init(dir, scaffold.Options{Force: true})
+	require.NoError(t, err)
+	content, _ := os.ReadFile(filepath.Join(dir, ".gitattributes"))
+	assert.Equal(t, "* text=auto\n", string(content), "--force never overwrites .gitattributes")
 }

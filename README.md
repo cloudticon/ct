@@ -10,7 +10,7 @@
 `ct` replaces Helm with real code and fast, precise feedback. You describe a release in TypeScript (`main.ct`), and `ct` renders it, **validates every object against the Kubernetes API before anything reaches a cluster**, and applies it with inventory-based pruning. Every error points at the line of your code that caused it, in plain text or JSON. That tight loop is what humans and AI coding agents both need.
 
 ```bash
-ct init                         # main.ct, values.json, AGENTS.md, CLAUDE.md
+ct init                         # main.ct, values.json, AGENTS.md, CLAUDE.md, .gitattributes
 ct check                        # render + validate the base and every values-*.yaml
 ct template my-app . -n prod    # render + validate -> YAML
 ct apply my-app . -n prod       # render + validate + server-side apply + prune
@@ -144,6 +144,7 @@ myproject/
   values.json    # settings, read as Values.<key>
   AGENTS.md      # how coding agents should work on this project (work loop, cache path, codes)
   CLAUDE.md      # one line: @AGENTS.md (Claude Code reads CLAUDE.md, not AGENTS.md)
+  .gitattributes # *.ct linguist-language=TypeScript (GitHub highlighting)
 ```
 
 No `tsconfig.json`, no generated directories, no `node_modules`.
@@ -572,7 +573,19 @@ ct dev --delete               # remove the dev release and exit
 
 `ct dev` executes `dev.ct`, applies the resources, then starts port forwarding, log streaming, file sync and a terminal for each dev target.
 
-## IDE support — `ct types`
+## IDE support
+
+Editor support for `.ct` files comes from two parts: the upcoming ct VS Code extension (being built in `cloudticon/ct-editors`, not published yet) and TypeScript 7.1, whose language service reads `.ct` files through a content mapper. The extension will start the mapper as `ct content-mapper` (a hidden command that speaks stdio; you do not run it by hand), so install a recent `ct` and keep it on your `PATH`. With it you get imports of packages and of other `.ct` files without an extension, typed `Values` and `Release`, `dev.ct` globals only in `dev.ct`, hover, completion and go-to-definition into cached packages. A package that is not in the cache yet is downloaded in the background and the editor picks it up without a reload.
+
+The mapper runs `ct` code paths on files in your workspace, so the extension will need a **trusted workspace** in VS Code.
+
+Known limitations:
+
+- `.ts` files inside a ct project are not mapped and do not see `Values`.
+- `operator.ct` is not supported.
+- The resource names offered in `dev.ct` come from rendering `main.ct` offline. After you edit `main.ct` they update the next time the editor reloads the project, for example after a values file changes.
+
+`ct types` still works for editors without the mapper:
 
 ```bash
 ct types .                 # values.d.ts + globals.d.ts, path printed to stdout
@@ -590,7 +603,7 @@ Global flags:
 
 ct init [dir] [flags]
   -d, --dir string            project directory (default ".")
-      --force                 overwrite an existing main.ct and values.json (AGENTS.md and CLAUDE.md are never overwritten)
+      --force                 overwrite an existing main.ct and values.json (AGENTS.md, CLAUDE.md and .gitattributes are never overwritten)
 
 ct template <name> <dir|repo> [flags]
   -n, --namespace string      default namespace for resources
@@ -710,11 +723,13 @@ cmd/ct/              CLI entry point
 internal/
   cli/               commands
   dev/               ct dev runner
+  mapper/            ct content-mapper (TypeScript 7 content mapper for editors)
   output/            YAML/JSON serializer
   scaffold/          ct init
 pkg/
   engine/            transpiler (esbuild) + runtime (Goja) + values
   diag/              structured diagnostics
+  dts/               values.d.ts / globals.d.ts / dev.d.ts generation (ct types)
   manifest/          pure object transforms: cleaning, namespaces, ordering, duplicates
   validate/          Kubernetes schema and admission checks
   explain/           offline field reference for built-in kinds (ct explain)

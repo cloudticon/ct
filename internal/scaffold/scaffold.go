@@ -111,6 +111,9 @@ Each diagnostic carries one of these codes (stable; tools match them):
 // Code reads CLAUDE.md, not AGENTS.md.
 const claudeMdTemplate = "@AGENTS.md\n"
 
+// gitattributesTemplate makes GitHub and editors treat .ct files as TypeScript.
+const gitattributesTemplate = "*.ct linguist-language=TypeScript\n"
+
 // Options configures Init.
 type Options struct {
 	// Force overwrites an existing main.ct and values.json.
@@ -118,11 +121,11 @@ type Options struct {
 }
 
 // Init writes a starter project into dir: main.ct, values.json, an
-// AGENTS.md telling coding agents how to work with it and a CLAUDE.md that
-// imports it. It refuses to touch an
-// existing main.ct or values.json unless opts.Force is set. Existing
-// AGENTS.md and CLAUDE.md are never touched: they may be the repository's own. Init returns
-// the files written.
+// AGENTS.md telling coding agents how to work with it, a CLAUDE.md that
+// imports it and a .gitattributes that marks .ct files as TypeScript. It
+// refuses to touch an existing main.ct or values.json unless opts.Force is
+// set. Existing AGENTS.md, CLAUDE.md and .gitattributes are never touched:
+// they may be the repository's own. Init returns the files written.
 func Init(dir string, opts Options) ([]string, error) {
 	files := []struct {
 		name     string
@@ -133,6 +136,7 @@ func Init(dir string, opts Options) ([]string, error) {
 		{"values.json", valuesJsonTemplate, false},
 		{"AGENTS.md", agentsMdTemplate, true},
 		{"CLAUDE.md", claudeMdTemplate, true},
+		{".gitattributes", gitattributesTemplate, true},
 	}
 
 	if !opts.Force {
