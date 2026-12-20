@@ -288,3 +288,18 @@ func TestPackageToGitURL(t *testing.T) {
 		})
 	}
 }
+
+func TestImportURL_DirPackage(t *testing.T) {
+	for in, want := range map[string]string{
+		"github.com/cloudticon/crds/gateway-api@v1.2.1":    "https://github.com/cloudticon/crds/gateway-api@v1.2.1",
+		"github.com/cloudticon/crds/gateway-api@v1.2.1/v1": "https://github.com/cloudticon/crds/gateway-api@v1.2.1",
+		"github.com/o/r/adapters/infisical@v0.3.0":         "https://github.com/o/r/adapters/infisical@v0.3.0",
+		"github.com/o/r/dir":                               "https://github.com/o/r", // no version: dir is a sub-path
+	} {
+		got, ok := packages.ImportURL(in)
+		assert.True(t, ok, in)
+		assert.Equal(t, want, got, in)
+	}
+	_, sub := packages.SplitPackagePath("github.com/cloudticon/crds/gateway-api@v1.2.1/v1")
+	assert.Equal(t, "v1", sub)
+}

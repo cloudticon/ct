@@ -639,3 +639,41 @@ func TestDisplayPath_Vendored(t *testing.T) {
 		engine.DisplayPath(filepath.Join(base, "vendor", "github.com", "o", "r@v1", "index.ts"), base))
 	assert.Equal(t, "vendor/notes.ts", engine.DisplayPath(filepath.Join(base, "vendor", "notes.ts"), base))
 }
+
+func dirPackageCache(t *testing.T, gatewayV1 string) *cache.Cache {
+	t.Helper()
+	return &cache.Cache{
+		Dir: t.TempDir(),
+		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			assert.Equal(t, "gateway-api/v1.2.1", ref.GitRef())
+			writeTS(t, filepath.Join(dir, "gateway-api"), "v1.ts", gatewayV1)
+			writeTS(t, filepath.Join(dir, "istio"), "index.ts", `export const secret = "istio";`)
+			return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil
+		},
+	}
+}
+
+func TestBundle_DirPackage(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { httpRoute } from "github.com/cloudticon/crds/gateway-api@v1.2.1/v1"; console.log(httpRoute);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = dirPackageCache(t, `export const httpRoute = "HTTPRoute";`)
+	js, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.NoError(t, err)
+	assert.Contains(t, js, "HTTPRoute")
+}
+
+func TestBundle_DirPackageCannotImportSiblingDir(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { x } from "github.com/cloudticon/crds/gateway-api@v1.2.1/v1"; console.log(x);`)
+	tr := engine.NewTranspiler(dir)
+	c := dirPackageCache(t, `import { secret } from "../other@v1"; export const x = secret;`)
+	// A package installed next to the directory package in the cache: it exists, but is not part of it.
+	writeTS(t, filepath.Join(c.Dir, "github.com", "cloudticon", "crds", "other@v1"), "index.ts", `export const secret = "other";`)
+	tr.Cache = c
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.Error(t, err)
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeImportOutsidePackage, list[0].Code)
+}
