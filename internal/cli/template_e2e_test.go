@@ -650,3 +650,38 @@ app(Values.app);
 	require.NoError(t, err)
 	assert.Contains(t, stdout, "probes: none")
 }
+
+func TestTemplate_IndependentOfTZ(t *testing.T) {
+	orig := time.Local
+	t.Cleanup(func() { time.Local = orig })
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	require.NoError(t, err)
+	time.Local = tokyo
+
+	pinLocalTime()
+
+	dir := writeProject(t, `
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "tz" },
+  data: { hours: String(new Date(0).getHours()), text: new Date(0).toString() } });
+`, nil)
+	stdout, _, err := runTemplateE2E(t, "demo", dir)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, `hours: "0"`)
+}
+
+func TestTemplate_RemoteSubPathImportsItsRepository(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "lib"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "deploy"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "lib", "name.ts"), []byte(`export const name = "from-repo-lib";`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "deploy", "main.ct"), []byte(`import { name } from "../lib/name";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name } });
+`), 0o644))
+	orig := cacheResolveFn
+	t.Cleanup(func() { cacheResolveFn = orig })
+	cacheResolveFn = func(string) (string, error) { return repo, nil }
+
+	stdout, _, err := runTemplateE2E(t, "demo", "github.com/acme/app@v1/deploy")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "name: from-repo-lib")
+}

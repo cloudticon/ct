@@ -16,7 +16,7 @@ ct template my-app . -n prod    # render + validate -> YAML
 ct apply my-app . -n prod       # render + validate + server-side apply + prune
 ```
 
-**Documentation:** [cloudticon.com](https://cloudticon.com/) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md)
+**Documentation:** [cloudticon.com](https://cloudticon.com/) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md) · [RFC: GitOps delivery with Flux and Argo CD](docs/rfc/gitops-delivery.md)
 
 ## Why ct
 
@@ -247,9 +247,13 @@ if (Values.redis?.enabled) {
 ### Imports
 
 - Packages are git repositories, imported by URL: `github.com/{owner}/{repo}@{tag-or-branch}`, optionally with a sub-path (`github.com/acme/lib@v2/presets/ha`). Other hosts work too (`git.example.com/group/team/repo@v1`).
-- Packages are cloned on first use into `~/.ct/cache/` and reused offline. `--no-cache` re-downloads the source and every imported package (useful for branch versions like `@master`).
+- Packages are cloned on first use into the package cache and reused offline. The cache is `$CT_CACHE_DIR` when set, otherwise `~/.ct/cache/`; set `CT_CACHE_DIR` in CI and containers that have no home directory. `--no-cache` re-downloads the source and every imported package (useful for branch versions like `@master`).
+- `ct lock` writes `ct.lock`: every imported package (also those imported by packages) pinned to the commit its version resolved to and a hash of its files, plus the ct version that wrote it. With a `ct.lock`, renders use the pinned commits and check the hashes (`package-hash-mismatch`), so `@master` no longer moves under you; `ct lock --update` moves the pins. `--locked` also fails when an import is not pinned, a pin is unused (`lock-mismatch`), or the lock was written by another ct version (`ct-version-mismatch`). `--offline` never downloads.
+- `ct vendor` copies the pinned packages into `vendor/<host>/<owner>/<repo>@<version>/`. A package with a `vendor/` directory renders from it alone, with no network and no cache. `ct vendor -o <dir>` copies the package itself (without dotfiles such as `.env`) plus its dependencies, e.g. into a GitOps repository. ct marks what it writes (`vendor/.ct-vendor`, `<dir>/.ct-vendored`) and refuses to replace a `vendor/` or output directory it did not write, or an output that contains the package.
+- A package download stops after 2 minutes or 256 MiB. A render stops after 1 minute (`timeout`), or with `memory-limit` when the process heap has grown by more than 1 GiB. The memory check is a coarse guard against runaway loops, not a sandbox: one huge allocation inside a built-in call (e.g. `new Array(4e8).fill(0)`) finishes before it is noticed.
 - Private repositories need git credentials for https (e.g. `gh auth setup-git`). `ct` never waits on a password prompt.
-- There is no npm, and no `async`/`await`: rendering is synchronous.
+- Imports stay inside their package: a project file imports files of the project, a package file files of that package. `../` out of it, absolute paths, symlinks pointing outside and file types other than `.ts`, `.ct`, `.tsx`, `.js` and `.json` fail with `import-outside-package`. `tsconfig.json` files are not read.
+- There is no npm (no `node_modules` lookup), and no `async`/`await`: rendering is synchronous.
 
 ### Globals
 
@@ -258,6 +262,8 @@ if (Values.redis?.enabled) {
 | `Values` | merged values (files + `--set`); reading a key none of them declares is an error |
 | `Release.name` | the release name given to `ct template`/`ct apply` |
 | `Release.namespace` | the `-n` namespace (empty if not set) |
+
+Rendering is deterministic: the same sources and values give the same bytes on every machine. `Date` always sees 1970-01-01T00:00:00Z in UTC, `Math.random()` returns the same sequence on every run, and a script gets its own copy of `Values`, so writing to it changes nothing outside the render.
 
 ## Values
 
@@ -301,7 +307,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`, or `error` for anything else):
 
 ```json
 {
@@ -433,7 +439,15 @@ ct delete my-app -n production   # deletes what the inventory tracks; no source 
 ct delete my-app -n production --dry-run   # list what would be deleted, change nothing
 ```
 
-`ct apply` uses server-side apply (field manager `ct`) in Helm's install order. Custom resources wait until the API server serves a CRD applied in the same run. Each release keeps an inventory in the ConfigMap `ct-inventory-<release>` (labels `app.kubernetes.io/managed-by=ct`, `ct.cloudticon.com/instance=<release>`); objects that disappear from the code are pruned on the next apply, including objects created by an apply that failed halfway.
+`ct apply` uses server-side apply with a field manager per release (`ct-<release>`), without forcing, in Helm's install order. Fields set by another tool or person are a `field-conflict` unless `--force-conflicts`. Objects last applied by an older ct (the single field manager `ct`) migrate on the first apply: conflicts with `ct` are forced, and `ct` then gives up its fields, so fields the code no longer sets are removed as before. Every object records its release namespace in `ct.cloudticon.com/release-namespace`, so releases with the same name in two namespaces never own each other's objects. `ct dev` always takes over conflicting fields (it re-applies over controllers such as an HPA), but never another release's objects. An existing object without the release's `ct.cloudticon.com/instance` label (made by hand, by another tool or by another release) is `not-owned` unless `--adopt`. ct's instance label always wins over one set in the code. Custom resources wait until the API server serves a CRD applied in the same run. Each release keeps an inventory in the ConfigMap `ct-inventory-<release>` (labels `app.kubernetes.io/managed-by=ct`, `ct.cloudticon.com/instance=<release>`); objects that disappear from the code are pruned on the next apply, including objects created by an apply that failed halfway.
+
+Prune and `ct delete` treat the inventory as a hint, not as authority:
+
+- each object is read first and deleted only if its `ct.cloudticon.com/instance` label (and release namespace) names the release and its UID is the one ct applied, with a UID precondition, so an object someone re-created in the meantime, or one that belongs to another release or tool, is left in place;
+- Namespaces and CustomResourceDefinitions are never pruned or deleted without `--prune-namespaces` / `--prune-crds` (apply) or `--delete-namespaces` / `--delete-crds` (delete): deleting one deletes everything in it. Kept objects stay in the inventory (after `ct delete` too, so `ct delete --delete-namespaces` can finish later), and the plan shows them as `keep`;
+- an empty render that would prune the release fails with `empty-render`; remove a release on purpose with `ct delete`.
+
+`ct apply` and `ct delete` hold a Lease (`coordination.k8s.io/v1`, `ct-release-<release>` in the inventory namespace) while they run, so two runs on one release (a laptop and CI) cannot interleave: the second fails with `release-locked` (exit code 3) and names the holder. A run that crashed blocks others for at most 2 minutes. The kubeconfig user therefore needs `get`, `create`, `update` and `delete` on `coordination.k8s.io` `leases` in the inventory namespace, in addition to the release's own objects. The inventory is written with its `resourceVersion`, so a concurrent change is a conflict instead of a silent overwrite, and it records each object's UID.
 
 When the cluster rejects an object, the error names the object and points at the line in your code that registered it, like a validation error:
 
@@ -500,6 +514,44 @@ prune  v1 Service demo/old
 Plan: 1 to create, 2 to change, 1 to prune, 0 unchanged.
 ```
 
+## GitOps: render for Flux or Argo CD — `ct render`
+
+ct can render before the cluster, in a GitOps repository, and commit plain YAML that Flux or Argo CD apply with their own prune, drift detection and health checks ([RFC](docs/rfc/gitops-delivery.md)).
+
+```
+deploy/            # application repository: the package
+  main.ct
+  values.json
+  ct.lock          # ct lock: packages pinned to commit + hash, and the ct version
+
+gitops/            # GitOps repository
+  vendor/github.com/acme/app/deploy/   # ct vendor deploy -o ...: the package and its dependencies
+  releases/krs/app.yaml                # Release
+  releases/krs/values-krs.yaml
+  rendered/krs/app/                    # ct render releases/ -o rendered/ (ct owns this directory)
+```
+
+```yaml
+# releases/krs/app.yaml; paths are relative to this file
+apiVersion: ct.cloudticon.com/v1alpha1
+kind: Release
+metadata:
+  name: app
+  namespace: app            # optional; empty leaves objects without a namespace
+spec:
+  package: ../../vendor/github.com/acme/app/deploy
+  values: [values-krs.yaml] # next to this file, else in the package; layered on the package's values file
+  # allowSecretData: true   # only if a rendered Secret may carry data
+```
+
+`ct render releases/ -o rendered/` writes one directory per release, `rendered/<sub-path>/<release>/`, mirroring where the Release file sits. Each directory holds one file per object (`apps-v1-Deployment-app-api.yaml`, `v1-Service-app.yaml`, ...) and a generated `kustomization.yaml` that lists them. Every object carries `ct.cloudticon.com/release`, `ct.cloudticon.com/package` and `ct.cloudticon.com/package-hash` (a hash of exactly the files the render read: the package's sources, imported packages and values files) annotations, plus `ct.cloudticon.com/source: main.ct:12:3` with `--annotate-source`. There are no ct release labels and no inventory: Flux or Argo CD own prune.
+
+- A `Secret` with `data` or `stringData` fails with `secret-data`: secret values come from the cluster's secret operator, not from git.
+- ct only replaces directories it generated (their `kustomization.yaml` starts with `# Generated by ct render`), and removes generated release directories no Release produces any more. Keep hand-written overlays, e.g. the image tag, outside `rendered/`.
+- A package with `ct.lock` must have been locked by the same ct version (`ct-version-mismatch`). In CI, verify that what is committed is what the sources produce, new files included: `ct render releases/ -o rendered/ --locked --offline && test -z "$(git status --porcelain rendered/)"`.
+- In a directory, files that are not Release documents (Helm templates, kustomize patches) are skipped; the same release name may appear once per directory, so `releases/<cluster>/<release>.yaml` renders each cluster separately.
+- Point Flux (`Kustomization.spec.path`) or Argo CD (an `ApplicationSet` git directory generator) at `rendered/<cluster>/<release>` or at an overlay that includes it.
+
 ## Development mode — `ct dev`
 
 Run live development workflows directly on cluster workloads from `dev.ct` (DevSpace-inspired):
@@ -541,18 +593,37 @@ ct template <name> <dir|repo> [flags]
       --set-string stringArray  override a value as a string
       --validate              check objects against the Kubernetes API (default true)
       --no-cache              re-download the source and imported packages
+      --locked                fail unless ct.lock pins exactly the imported packages and was written by this ct
+      --offline               never download packages: use vendor/ or the package cache only
+
+ct lock [dir] [flags]
+      --update                re-resolve every version instead of keeping existing pins
+
+ct vendor [dir] [flags]
+  -o, --output string         copy the package and its dependencies to this directory (default: vendor/ in place)
+      --offline               never download packages: use the package cache only
+
+ct render <release file|dir> [flags]
+  -o, --output string         directory to write the rendered releases to (required)
+      --locked                fail unless every package's ct.lock pins exactly its imports
+      --offline               never download packages: use vendor/ or the package cache only
+      --annotate-source       annotate every object with the main.ct position that registered it
 
 ct check [dir] [flags]
       --name string           release name for Release.name (default: the directory name)
   -n, --namespace string      namespace for Release.namespace (default "default")
   -f, --values stringArray    check this combination only (default: the base and each values-* file)
-      --set, --set-string, --validate   as in ct template
+      --set, --set-string, --validate, --locked, --offline   as in ct template
 
 ct apply <name> <dir|repo> [flags]
   (template flags, with -o defaulting to no output, plus)
       --context string        kubeconfig context to use (required when stdin is not a terminal)
       --create-namespace      create the namespace if it does not exist
       --dry-run               check every object with the API server and print what would change; write nothing
+      --adopt                 take over existing objects this release does not own
+      --force-conflicts       take over fields another field manager owns
+      --prune-namespaces      prune Namespaces the release no longer renders (kept by default)
+      --prune-crds            prune CRDs the release no longer renders (kept by default)
 
 ct diff <name> <dir|repo> [flags]
   (apply flags, except --dry-run, with)
@@ -561,6 +632,8 @@ ct diff <name> <dir|repo> [flags]
 ct delete <name> [flags]
   -n, --namespace string      namespace holding the release inventory
       --context string        kubeconfig context to use (required when stdin is not a terminal)
+      --delete-namespaces     also delete the release's Namespaces (kept by default)
+      --delete-crds           also delete the release's CRDs (kept by default)
 
 ct explain <Kind>[.<field>...] [flags]
       --api-version string    apiVersion of the kind when it is served under several
@@ -640,7 +713,9 @@ pkg/
   explain/           offline field reference for built-in kinds (ct explain)
   k8s/               cluster port: apply, dry-run plan, inventory, prune, exec, port-forward, logs
   sync/              ct dev file sync
-  cache/             URL import cache
+  cache/             URL import cache (CT_CACHE_DIR, commit-pinned entries)
+  lock/              ct.lock, package content hash, lock/vendor/offline resolution
+  release/           Release files read by ct render
   packages/          import parsing and dependency sync
 ```
 

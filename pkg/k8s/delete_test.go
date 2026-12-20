@@ -7,10 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -64,20 +62,15 @@ func TestDelete_ContinuesOnNotFound(t *testing.T) {
 			},
 		},
 	})
+	seedLive(t, dynClient, gvrConfigMap, "v1", "ConfigMap", "default", "existing", "uid-e", "rel")
 
-	dynClient.PrependReactor("delete", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		deleteAction := action.(k8stesting.DeleteAction)
-		if deleteAction.GetName() == "missing" {
-			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "", Resource: "configmaps"}, "missing")
-		}
-		return false, nil, nil
-	})
-
-	err := c.del(context.Background(), []ResourceRef{
+	deleted, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "missing"},
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "existing"},
-	})
+	}, "rel", "")
 	require.NoError(t, err)
+	assert.Equal(t, 1, deleted)
+	assert.Equal(t, map[string]string{"existing": "uid-e"}, deletions(dynClient))
 }
 
 func TestDelete_UsesClusterScopedClient(t *testing.T) {
@@ -89,16 +82,19 @@ func TestDelete_UsesClusterScopedClient(t *testing.T) {
 			},
 		},
 	})
+	seedLive(t, dynClient, gvrNamespace, "v1", "Namespace", "", "prod", "uid-p", "rel")
 
-	err := c.del(context.Background(), []ResourceRef{
+	_, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "Namespace", Name: "prod"},
-	})
+	}, "rel", "")
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
-	require.Len(t, actions, 1)
-	assert.Equal(t, "delete", actions[0].GetVerb())
-	assert.Equal(t, "", actions[0].GetNamespace())
+	var verbs []string
+	for _, a := range dynClient.Actions() {
+		verbs = append(verbs, a.GetVerb())
+		assert.Equal(t, "", a.GetNamespace())
+	}
+	assert.Equal(t, []string{"get", "delete"}, verbs)
 }
 
 func TestDelete_ReturnsJoinedErrors(t *testing.T) {
@@ -110,15 +106,16 @@ func TestDelete_ReturnsJoinedErrors(t *testing.T) {
 			},
 		},
 	})
-
+	seedLive(t, dynClient, gvrConfigMap, "v1", "ConfigMap", "default", "cfg1", "u1", "rel")
+	seedLive(t, dynClient, gvrConfigMap, "v1", "ConfigMap", "default", "cfg2", "u2", "rel")
 	dynClient.PrependReactor("delete", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("boom")
 	})
 
-	err := c.del(context.Background(), []ResourceRef{
+	_, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "cfg1"},
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "cfg2"},
-	})
+	}, "rel", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "deleting resources")
 	assert.Contains(t, err.Error(), "boom")

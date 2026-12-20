@@ -77,6 +77,12 @@ func newPlanClient(t *testing.T, pc *planCluster, inventory []ResourceRef) (*cli
 		meta := obj["metadata"].(map[string]interface{})
 		meta["resourceVersion"] = "999"
 		meta["uid"] = "u-1"
+		labels, _ := meta["labels"].(map[string]interface{})
+		if labels == nil {
+			labels = map[string]interface{}{}
+		}
+		labels[instanceLabelKey] = "web"
+		meta["labels"] = labels
 		meta["managedFields"] = []interface{}{map[string]interface{}{"manager": "ct"}}
 		obj["status"] = map[string]interface{}{}
 		if live, ok := pc.live[planKey(patch.GetResource().Resource, ns, patch.GetName())]; ok {
@@ -144,6 +150,18 @@ func liveCopy(res Resource) map[string]interface{} {
 	meta := obj["metadata"].(map[string]interface{})
 	meta["resourceVersion"] = "1"
 	meta["uid"] = "u-1"
+	labels, _ := meta["labels"].(map[string]interface{})
+	if labels == nil {
+		labels = map[string]interface{}{}
+	}
+	labels[instanceLabelKey] = "web"
+	meta["labels"] = labels
+	ann, _ := meta["annotations"].(map[string]interface{})
+	if ann == nil {
+		ann = map[string]interface{}{}
+	}
+	ann[releaseNamespaceAnnotation] = "prod"
+	meta["annotations"] = ann
 	meta["creationTimestamp"] = "2026-10-01T00:00:00Z"
 	meta["managedFields"] = []interface{}{map[string]interface{}{"manager": "ct", "time": "old"}}
 	obj["status"] = map[string]interface{}{"replicas": 2}
@@ -155,7 +173,8 @@ func TestPlanRelease_CreateChangeNoneAndPrune(t *testing.T) {
 		live: map[string]map[string]interface{}{
 			planKey("deployments", "prod", "web"): liveCopy(deployment("web", 2)),
 			planKey("configmaps", "prod", "same"): liveCopy(configMap("same", map[string]interface{}{"a": "1"})),
-			planKey("services", "prod", "old"):    {"apiVersion": "v1", "kind": "Service", "metadata": map[string]interface{}{"name": "old"}},
+			planKey("services", "prod", "old"): {"apiVersion": "v1", "kind": "Service", "metadata": map[string]interface{}{
+				"name": "old", "labels": map[string]interface{}{instanceLabelKey: "web"}}},
 		},
 		namespaces: map[string]bool{"prod": true},
 	}

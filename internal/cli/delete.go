@@ -13,6 +13,7 @@ type deleteOpts struct {
 	namespace string
 	context   string
 	dryRun    bool
+	k8s.DeleteOpts
 }
 
 func newDeleteCmd() *cobra.Command {
@@ -21,7 +22,7 @@ func newDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete <name>",
 		Short:   "Delete a release from cluster using inventory",
-		Long:    "Loads release inventory from Kubernetes ConfigMap, deletes tracked resources, then removes the inventory ConfigMap.",
+		Long:    "Loads the release inventory, deletes the tracked objects that still carry the release's label (others are left in place), then removes the inventory. Namespaces and CRDs are kept unless --delete-namespaces / --delete-crds.",
 		Example: "ct delete my-app -n production\nct delete my-app -n production --dry-run",
 		Args:    usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -33,6 +34,8 @@ func newDeleteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context to use (required when stdin is not a terminal)")
 
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "list the resources that would be deleted without changing the cluster")
+	cmd.Flags().BoolVar(&opts.DeleteNamespaces, "delete-namespaces", false, "also delete the release's Namespaces (kept by default: deleting one deletes everything in it)")
+	cmd.Flags().BoolVar(&opts.DeleteCRDs, "delete-crds", false, "also delete the release's CustomResourceDefinitions (kept by default)")
 
 	return cmd
 }
@@ -54,7 +57,7 @@ func runDelete(cmd *cobra.Command, releaseName string, opts deleteOpts) error {
 		return planDelete(cmd, cluster, releaseName, opts)
 	}
 
-	deleted, err := cluster.DeleteRelease(cmd.Context(), opts.namespace, releaseName)
+	deleted, err := cluster.DeleteRelease(cmd.Context(), opts.namespace, releaseName, opts.DeleteOpts)
 	if err != nil {
 		return clusterError(err)
 	}
@@ -65,7 +68,7 @@ func runDelete(cmd *cobra.Command, releaseName string, opts deleteOpts) error {
 
 // planDelete prints what delete would remove, in deletion order, and changes nothing.
 func planDelete(cmd *cobra.Command, cluster k8s.Cluster, releaseName string, opts deleteOpts) error {
-	refs, namespace, err := cluster.PlanDelete(cmd.Context(), opts.namespace, releaseName)
+	refs, namespace, err := cluster.PlanDelete(cmd.Context(), opts.namespace, releaseName, opts.DeleteOpts)
 	if err != nil {
 		return clusterError(err)
 	}

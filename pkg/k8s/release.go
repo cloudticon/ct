@@ -9,13 +9,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/manifest"
 	"github.com/fatih/color"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
 // Release lifecycle: apply orchestrator, inventory storage, prune, label
@@ -30,6 +30,11 @@ const (
 	instanceLabelKey  = "ct.cloudticon.com/instance"
 	inventoryDataKey  = "resources"
 	inventoryCMPrefix = "ct-inventory-"
+	// releaseNamespaceAnnotation holds the namespace of the release (its
+	// inventory) that applied an object: releases are per namespace, so two
+	// releases named alike in two namespaces must not own each other's
+	// cluster-scoped objects.
+	releaseNamespaceAnnotation = "ct.cloudticon.com/release-namespace"
 )
 
 // ReleaseInfo summarizes a release tracked in inventory.
@@ -41,11 +46,26 @@ type ReleaseInfo struct {
 
 // applyRelease performs a full release cycle: load existing inventory,
 // apply resources, prune orphans, save updated inventory.
-func (c *client) applyRelease(ctx context.Context, namespace, releaseName string, resources []Resource) error {
-	oldRefs, err := loadInventory(ctx, c, namespace, releaseName)
+func (c *client) applyRelease(ctx context.Context, namespace, releaseName string, resources []Resource, opts ApplyOpts) error {
+	if releaseName == "" {
+		return errors.New("loading inventory: release name is required")
+	}
+	lockNs, err := resolveInventoryNamespace(c, namespace)
 	if err != nil {
 		return fmt.Errorf("loading inventory: %w", err)
 	}
+	unlock, err := acquireLease(ctx, c, lockNs, releaseName)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	opts.releaseNamespace = lockNs
+
+	inv, err := loadInventoryState(ctx, c, namespace, releaseName)
+	if err != nil {
+		return fmt.Errorf("loading inventory: %w", err)
+	}
+	oldRefs := inv.Refs
 
 	newRefs, err := resourcesToRefs(resources)
 	if err != nil {
@@ -57,33 +77,86 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 		defaultNs = c.Namespace
 	}
 	orphaned := computeOrphaned(oldRefs, newRefs, defaultNs)
+	if err := checkEmptyRender(resources, orphaned); err != nil {
+		return err
+	}
+	prune, keep := splitPrunable(orphaned, opts.PruneNamespaces, opts.PruneCRDs)
+	for _, ref := range keep {
+		log.Printf("%s %s/%s (the release no longer renders it; pass %s to prune it)", color.YellowString("kept"), ref.Kind, ref.Name, pruneFlag(ref))
+	}
 
 	// Track old+new before touching the cluster: if apply fails halfway, the
 	// objects it already created stay in the inventory and a later run can
 	// still prune them. A first install skips this, because the release may
 	// create the namespace the inventory lives in.
 	if added := computeOrphaned(newRefs, oldRefs, defaultNs); len(added) > 0 && len(oldRefs) > 0 {
-		if err := saveInventoryRefs(ctx, c, namespace, releaseName, append(append([]ResourceRef{}, oldRefs...), added...)); err != nil {
+		inv.Refs = append(append([]ResourceRef{}, oldRefs...), added...)
+		if err := saveInventoryState(ctx, c, namespace, releaseName, inv); err != nil {
 			return fmt.Errorf("saving inventory: %w", err)
 		}
 	}
 
-	if err := c.apply(ctx, resources); err != nil {
+	uids := map[string]string{}
+	if err := c.applyCollect(ctx, resources, releaseName, opts, uids); err != nil {
 		return fmt.Errorf("applying resources: %w", err)
 	}
+	for i := range newRefs {
+		newRefs[i].UID = uids[resourceRefKey(newRefs[i], defaultNs)]
+	}
 
-	if len(orphaned) > 0 {
-		log.Printf("%s %d orphaned resource(s)", color.HiRedString("pruning"), len(orphaned))
-		if err := c.del(ctx, orphaned); err != nil {
+	if len(prune) > 0 {
+		log.Printf("%s %d orphaned resource(s)", color.HiRedString("pruning"), len(prune))
+		if _, err := c.del(ctx, prune, releaseName, lockNs); err != nil {
 			return fmt.Errorf("pruning orphaned resources: %w", err)
 		}
 	}
 
-	if err := saveInventory(ctx, c, namespace, releaseName, resources); err != nil {
+	// Kept objects stay in the inventory, so a later run with the opt-in
+	// flag can still prune them.
+	inv.Refs = append(newRefs, keep...)
+	if err := saveInventoryState(ctx, c, namespace, releaseName, inv); err != nil {
 		return fmt.Errorf("saving inventory: %w", err)
 	}
 
 	return nil
+}
+
+// checkEmptyRender refuses to prune everything because a render came out
+// empty (a wrong directory, a values file that turns everything off).
+func checkEmptyRender(resources []Resource, orphans []ResourceRef) error {
+	if len(resources) > 0 || len(orphans) == 0 {
+		return nil
+	}
+	return diag.List{{
+		Code:    diag.CodeEmptyRender,
+		Message: fmt.Sprintf("the render has no objects; applying it would prune all %d object(s) of the release", len(orphans)),
+		Hint:    "check the source directory and values; to remove the release on purpose, use `ct delete`",
+	}}
+}
+
+// splitPrunable separates the Namespaces and CRDs among refs, unless their
+// deletion is allowed: deleting either deletes everything inside it.
+func splitPrunable(refs []ResourceRef, namespaces, crds bool) (prune, keep []ResourceRef) {
+	for _, ref := range refs {
+		switch {
+		case isNamespaceResource(ref) && !namespaces, isCRD(ref) && !crds:
+			keep = append(keep, ref)
+		default:
+			prune = append(prune, ref)
+		}
+	}
+	return prune, keep
+}
+
+func isCRD(ref ResourceRef) bool {
+	return manifest.Group(ref.APIVersion) == "apiextensions.k8s.io" && ref.Kind == "CustomResourceDefinition"
+}
+
+func pruneFlag(ref ResourceRef) string {
+	if isCRD(ref) {
+		return "--prune-crds"
+	}
+	return "--prune-namespaces"
 }
 
 // ensureNamespace creates the namespace if it does not exist, tagging it with
@@ -129,63 +202,86 @@ func saveInventory(ctx context.Context, c *client, namespace, releaseName string
 	return saveInventoryRefs(ctx, c, namespace, releaseName, refs)
 }
 
+// inventoryState is an inventory as read: its refs and the ConfigMap's
+// resourceVersion, so the write fails if someone changed it in between.
+type inventoryState struct {
+	Refs            []ResourceRef
+	Exists          bool
+	ResourceVersion string
+}
+
 func saveInventoryRefs(ctx context.Context, c *client, namespace, releaseName string, refs []ResourceRef) error {
+	inv, err := loadInventoryState(ctx, c, namespace, releaseName)
+	if err != nil {
+		return err
+	}
+	inv.Refs = refs
+	return saveInventoryState(ctx, c, namespace, releaseName, inv)
+}
+
+// saveInventoryState writes inv.Refs: Create when the inventory did not
+// exist, otherwise Update with the resourceVersion it was read at. It
+// updates inv to the written state.
+func saveInventoryState(ctx context.Context, c *client, namespace, releaseName string, inv *inventoryState) error {
 	if c == nil || c.CoreV1 == nil {
 		return errors.New("k8s client is required")
 	}
 	if releaseName == "" {
 		return errors.New("release name is required")
 	}
-
 	targetNamespace, err := resolveInventoryNamespace(c, namespace)
 	if err != nil {
 		return err
 	}
-
+	refs := inv.Refs
+	if refs == nil {
+		refs = []ResourceRef{}
+	}
 	refsJSON, err := json.Marshal(refs)
 	if err != nil {
 		return fmt.Errorf("marshaling inventory refs: %w", err)
 	}
-
-	patchObj := map[string]interface{}{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]interface{}{
-			"name":      inventoryConfigMapName(releaseName),
-			"namespace": targetNamespace,
-			"labels": map[string]interface{}{
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            inventoryConfigMapName(releaseName),
+			Namespace:       targetNamespace,
+			ResourceVersion: inv.ResourceVersion,
+			Labels: map[string]string{
 				managedByLabelKey: managedByLabelVal,
 				instanceLabelKey:  releaseName,
 			},
 		},
-		"data": map[string]interface{}{
-			inventoryDataKey: string(refsJSON),
-		},
+		Data: map[string]string{inventoryDataKey: string(refsJSON)},
 	}
-
-	patchData, err := json.Marshal(patchObj)
+	var saved *corev1.ConfigMap
+	if inv.Exists {
+		saved, err = c.CoreV1.ConfigMaps(targetNamespace).Update(ctx, cm, metav1.UpdateOptions{FieldManager: FieldManager(releaseName)})
+	} else {
+		cm.ResourceVersion = ""
+		saved, err = c.CoreV1.ConfigMaps(targetNamespace).Create(ctx, cm, metav1.CreateOptions{FieldManager: FieldManager(releaseName)})
+	}
+	if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("saving inventory configmap: the inventory changed while ct was applying (another ct run?); apply again: %w", err)
+	}
 	if err != nil {
-		return fmt.Errorf("marshaling inventory configmap patch: %w", err)
-	}
-
-	force := true
-	if _, err := c.CoreV1.ConfigMaps(targetNamespace).Patch(
-		ctx,
-		inventoryConfigMapName(releaseName),
-		types.ApplyPatchType,
-		patchData,
-		metav1.PatchOptions{
-			FieldManager: "ct",
-			Force:        &force,
-		},
-	); err != nil {
 		return fmt.Errorf("saving inventory configmap: %w", err)
 	}
-
+	inv.Exists = true
+	if saved != nil {
+		inv.ResourceVersion = saved.ResourceVersion
+	}
 	return nil
 }
 
 func loadInventory(ctx context.Context, c *client, namespace, releaseName string) ([]ResourceRef, error) {
+	inv, err := loadInventoryState(ctx, c, namespace, releaseName)
+	if err != nil {
+		return nil, err
+	}
+	return inv.Refs, nil
+}
+
+func loadInventoryState(ctx context.Context, c *client, namespace, releaseName string) (*inventoryState, error) {
 	if c == nil || c.CoreV1 == nil {
 		return nil, errors.New("k8s client is required")
 	}
@@ -201,22 +297,20 @@ func loadInventory(ctx context.Context, c *client, namespace, releaseName string
 	cm, err := c.CoreV1.ConfigMaps(targetNamespace).Get(ctx, inventoryConfigMapName(releaseName), metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return []ResourceRef{}, nil
+			return &inventoryState{Refs: []ResourceRef{}}, nil
 		}
 		return nil, fmt.Errorf("loading inventory configmap: %w", err)
 	}
 
+	inv := &inventoryState{Refs: []ResourceRef{}, Exists: true, ResourceVersion: cm.ResourceVersion}
 	raw := cm.Data[inventoryDataKey]
 	if raw == "" {
-		return []ResourceRef{}, nil
+		return inv, nil
 	}
-
-	var refs []ResourceRef
-	if err := json.Unmarshal([]byte(raw), &refs); err != nil {
+	if err := json.Unmarshal([]byte(raw), &inv.Refs); err != nil {
 		return nil, fmt.Errorf("unmarshaling inventory resources: %w", err)
 	}
-
-	return refs, nil
+	return inv, nil
 }
 
 func deleteInventory(ctx context.Context, c *client, namespace, releaseName string) error {
@@ -390,8 +484,8 @@ func resourceRefKey(ref ResourceRef, defaultNamespace string) string {
 
 // --- Label injection ---
 
-// InjectReleaseLabels adds ct release labels to each resource metadata.labels
-// without overwriting any existing label values.
+// InjectReleaseLabels sets the release's instance label on each resource and
+// defaults app.kubernetes.io/managed-by to ct.
 func InjectReleaseLabels(resources []Resource, releaseName string) []Resource {
 	if len(resources) == 0 {
 		return []Resource{}
@@ -414,9 +508,9 @@ func InjectReleaseLabels(resources []Resource, releaseName string) []Resource {
 		if _, exists := labels[managedByLabelKey]; !exists {
 			labels[managedByLabelKey] = managedByLabelVal
 		}
-		if _, exists := labels[instanceLabelKey]; !exists {
-			labels[instanceLabelKey] = releaseName
-		}
+		// Ownership (prune, delete, adoption) is decided by this label, so
+		// ct's value always wins over one set in the code.
+		labels[instanceLabelKey] = releaseName
 
 		metadata["labels"] = labels
 		resourceCopy["metadata"] = metadata

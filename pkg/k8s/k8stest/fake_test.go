@@ -22,7 +22,7 @@ func TestFake_ApplyRelease_RecordsAndStoresInventory(t *testing.T) {
 		"metadata":   map[string]interface{}{"name": "cm-1", "namespace": "demo"},
 	}}
 
-	require.NoError(t, f.ApplyRelease(context.Background(), "demo", "rel", res))
+	require.NoError(t, f.ApplyRelease(context.Background(), "demo", "rel", res, k8s.ApplyOpts{}))
 
 	require.Len(t, f.ApplyCalls, 1)
 	assert.Equal(t, "demo", f.ApplyCalls[0].Namespace)
@@ -41,9 +41,9 @@ func TestFake_DeleteRelease_RemovesInventoryAndReturnsCount(t *testing.T) {
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "a"}},
 		{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]interface{}{"name": "b"}},
 	}
-	require.NoError(t, f.ApplyRelease(context.Background(), "demo", "rel", res))
+	require.NoError(t, f.ApplyRelease(context.Background(), "demo", "rel", res, k8s.ApplyOpts{}))
 
-	deleted, err := f.DeleteRelease(context.Background(), "demo", "rel")
+	deleted, err := f.DeleteRelease(context.Background(), "demo", "rel", k8s.DeleteOpts{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, deleted)
 

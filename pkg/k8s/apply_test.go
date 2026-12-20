@@ -184,10 +184,10 @@ func TestApply_NamespacedResource(t *testing.T) {
 		},
 	}
 
-	err := c.apply(context.Background(), resources)
+	err := c.apply(context.Background(), resources, "rel", ApplyOpts{})
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
+	actions := writeActions(dynClient)
 	require.Len(t, actions, 1)
 	assert.Equal(t, "patch", actions[0].GetVerb())
 	assert.Equal(t, "test-ns", actions[0].GetNamespace())
@@ -212,10 +212,10 @@ func TestApply_FallsBackToClientNamespace(t *testing.T) {
 		},
 	}
 
-	err := c.apply(context.Background(), resources)
+	err := c.apply(context.Background(), resources, "rel", ApplyOpts{})
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
+	actions := writeActions(dynClient)
 	require.Len(t, actions, 1)
 	assert.Equal(t, "fallback-ns", actions[0].GetNamespace())
 }
@@ -238,10 +238,10 @@ func TestApply_ClusterScopedResource(t *testing.T) {
 		},
 	}
 
-	err := c.apply(context.Background(), resources)
+	err := c.apply(context.Background(), resources, "rel", ApplyOpts{})
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
+	actions := writeActions(dynClient)
 	require.Len(t, actions, 1)
 	assert.Equal(t, "patch", actions[0].GetVerb())
 	assert.Equal(t, "", actions[0].GetNamespace())
@@ -272,10 +272,10 @@ func TestApply_MultipleResources(t *testing.T) {
 		},
 	}
 
-	err := c.apply(context.Background(), resources)
+	err := c.apply(context.Background(), resources, "rel", ApplyOpts{})
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
+	actions := writeActions(dynClient)
 	require.Len(t, actions, 2)
 }
 
@@ -284,7 +284,7 @@ func TestApply_EmptyResources(t *testing.T) {
 		gvrCache: make(map[string]*resourceInfo),
 	}
 
-	err := c.apply(context.Background(), []Resource{})
+	err := c.apply(context.Background(), []Resource{}, "rel", ApplyOpts{})
 	require.NoError(t, err)
 }
 
@@ -313,10 +313,10 @@ func TestApply_MixedScopes(t *testing.T) {
 		},
 	}
 
-	err := c.apply(context.Background(), resources)
+	err := c.apply(context.Background(), resources, "rel", ApplyOpts{})
 	require.NoError(t, err)
 
-	actions := dynClient.Actions()
+	actions := writeActions(dynClient)
 	require.Len(t, actions, 2)
 	assert.Equal(t, "", actions[0].GetNamespace())
 	assert.Equal(t, "my-ns", actions[1].GetNamespace())
@@ -352,7 +352,7 @@ func TestApply_UsesHelmInstallOrder(t *testing.T) {
 		{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]interface{}{"name": "team"}},
 	}
 
-	require.NoError(t, c.apply(context.Background(), resources))
+	require.NoError(t, c.apply(context.Background(), resources, "rel", ApplyOpts{}))
 
 	assert.Equal(t, []string{"Namespace", "ConfigMap", "Service"}, patchedKinds(dynClient.Actions()))
 	assert.Equal(t, "Service", resources[0]["kind"], "caller's slice keeps its order")
@@ -404,7 +404,7 @@ func TestApply_WaitsForKindOfCRDAppliedInSameRun(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, c.apply(context.Background(), resources))
+	require.NoError(t, c.apply(context.Background(), resources, "rel", ApplyOpts{}))
 	assert.Equal(t, []string{"CustomResourceDefinition", "Widget"}, patchedKinds(dynClient.Actions()))
 }
 
@@ -414,7 +414,7 @@ func TestApply_UnknownKindWithoutCRDFailsFast(t *testing.T) {
 	start := time.Now()
 	err := c.apply(context.Background(), []Resource{
 		{"apiVersion": "example.com/v1", "kind": "Widget", "metadata": map[string]interface{}{"name": "w"}},
-	})
+	}, "rel", ApplyOpts{})
 
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), time.Second, "no CRD in the release, so no waiting")
@@ -442,7 +442,7 @@ func TestApply_RejectedObjectReturnsObjectError(t *testing.T) {
 
 	err := c.apply(context.Background(), []Resource{
 		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]interface{}{"name": "web"}},
-	})
+	}, "rel", ApplyOpts{})
 
 	var objErr *ObjectError
 	require.ErrorAs(t, err, &objErr)
@@ -463,4 +463,15 @@ func (d *countingDiscovery) ServerResourcesForGroupVersion(gv string) (*metav1.A
 		d.onCall(*d.calls)
 	}
 	return d.DiscoveryInterface.ServerResourcesForGroupVersion(gv)
+}
+
+// writeActions drops the reads (ownership checks) from the recorded actions.
+func writeActions(dyn *dynamicfake.FakeDynamicClient) []k8stesting.Action {
+	var out []k8stesting.Action
+	for _, a := range dyn.Actions() {
+		if a.GetVerb() != "get" {
+			out = append(out, a)
+		}
+	}
+	return out
 }

@@ -66,7 +66,7 @@ func clusterError(err error) error {
 	var list diag.List
 	if errors.As(err, &list) {
 		for _, d := range list {
-			if d.Code != diag.CodeNamespaceNotFound {
+			if d.Code != diag.CodeNamespaceNotFound && d.Code != diag.CodeReleaseLocked {
 				return err
 			}
 		}

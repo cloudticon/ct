@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/cloudticon/ct/internal/scaffold"
@@ -179,5 +180,27 @@ func TestInit_AgentsMdCoversTheWorkLoop(t *testing.T) {
 		"--context", "--validate=false",
 	} {
 		assert.Contains(t, agents, want)
+	}
+}
+
+// The generated AGENTS.md is what agents writing main.ct read: it must list
+// every stable diagnostic code.
+func TestAgentsMd_ListsEveryDiagnosticCode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "project")
+	_, err := scaffold.Init(dir, scaffold.Options{})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	require.NoError(t, err)
+	agents := strings.Join(strings.Fields(string(data)), " ")
+	for _, code := range []string{
+		"error", "syntax", "import", "async-not-supported", "runtime", "timeout",
+		"duplicate-resource", "invalid-resource", "unknown-kind", "unknown-field",
+		"invalid-value", "missing-field", "namespace-not-found", "forbidden",
+		"invalid-input", "values", "unknown-values-key", "usage",
+		"memory-limit", "import-outside-package", "lock-mismatch",
+		"package-hash-mismatch", "ct-version-mismatch", "invalid-release",
+		"secret-data", "empty-render", "not-owned", "field-conflict", "release-locked",
+	} {
+		assert.True(t, strings.Contains(agents, "`"+code+"`"), "AGENTS.md does not list %s", code)
 	}
 }

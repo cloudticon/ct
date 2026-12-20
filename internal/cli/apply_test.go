@@ -322,3 +322,51 @@ func TestRunApply_ClusterRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyCmd_PassesOwnershipFlags(t *testing.T) {
+	fake := withFakeCluster(t)
+	origResolve, origRender := resolveSourceDirForApply, renderResourcesForApply
+	t.Cleanup(func() { resolveSourceDirForApply, renderResourcesForApply = origResolve, origRender })
+	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/fake-source", nil }
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+		return []k8s.Resource{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}}, nil, nil
+	}
+
+	cmd := newApplyCmd()
+	cmd.SetArgs([]string{"rel", ".", "--prune-namespaces", "--prune-crds", "--context", "kind-ct-test"})
+	require.NoError(t, cmd.Execute())
+	require.Len(t, fake.ApplyCalls, 1)
+	assert.Equal(t, k8s.ApplyOpts{PruneNamespaces: true, PruneCRDs: true}, fake.ApplyCalls[0].Opts)
+}
+
+func TestApplyError_NotOwnedAndFieldConflict(t *testing.T) {
+	obj := k8s.Resource{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg", "namespace": "prod"}}
+
+	err := applyError(&k8s.ObjectError{Object: obj, Err: &k8s.NotOwnedError{Owner: "other"}}, nil)
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeNotOwned, list[0].Code)
+	assert.Contains(t, list[0].Message, `"other"`)
+	assert.Contains(t, list[0].Hint, "--adopt")
+
+	err = applyError(&k8s.ObjectError{Object: obj, Err: &k8s.FieldConflictError{Managers: []string{"kubectl-edit"}, Fields: []string{".data.a"}, Message: "conflict"}}, nil)
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeFieldConflict, list[0].Code)
+	assert.Contains(t, list[0].Message, "kubectl-edit")
+	assert.Contains(t, list[0].Path, ".data.a")
+	assert.Contains(t, list[0].Hint, "--force-conflicts")
+}
+
+func TestApplyCmd_PassesAdoptAndForceConflicts(t *testing.T) {
+	fake := withFakeCluster(t)
+	origResolve, origRender := resolveSourceDirForApply, renderResourcesForApply
+	t.Cleanup(func() { resolveSourceDirForApply, renderResourcesForApply = origResolve, origRender })
+	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/fake-source", nil }
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+		return []k8s.Resource{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}}, nil, nil
+	}
+	cmd := newApplyCmd()
+	cmd.SetArgs([]string{"rel", ".", "--adopt", "--force-conflicts", "--context", "kind-ct-test"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, k8s.ApplyOpts{Adopt: true, ForceConflicts: true}, fake.ApplyCalls[0].Opts)
+}

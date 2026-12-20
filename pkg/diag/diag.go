@@ -37,6 +37,38 @@ const (
 	// or --set declares (optional keys are declared as null).
 	CodeUnknownValuesKey = "unknown-values-key"
 	CodeUsage            = "usage" // ct was called wrongly: arguments, flags, command
+	// CodeMemoryLimit: the render's heap grew past the engine's cap.
+	CodeMemoryLimit = "memory-limit"
+	// CodeImportOutsidePackage: an import leaves the package it is in (a
+	// parent path, an absolute path, a symlink pointing out) or names a file
+	// type ct does not load.
+	CodeImportOutsidePackage = "import-outside-package"
+	// CodeLockMismatch: ct.lock is missing, invalid, or does not match the
+	// imports (an import not pinned, a pin nothing uses, a package not
+	// vendored).
+	CodeLockMismatch = "lock-mismatch"
+	// CodePackageHashMismatch: a package's files differ from the hash
+	// ct.lock pins.
+	CodePackageHashMismatch = "package-hash-mismatch"
+	// CodeCTVersionMismatch: the running ct is not the version ct.lock
+	// requires.
+	CodeCTVersionMismatch = "ct-version-mismatch"
+	// CodeInvalidRelease: a Release file does not parse or validate.
+	CodeInvalidRelease = "invalid-release"
+	// CodeSecretData: ct render met a Secret with data or stringData; secret
+	// values must not be committed to a GitOps repository.
+	CodeSecretData = "secret-data"
+	// CodeEmptyRender: ct apply refused to prune because the render has no
+	// objects.
+	CodeEmptyRender = "empty-render"
+	// CodeNotOwned: ct apply met an existing object that belongs to no or
+	// another release and was not told to adopt it.
+	CodeNotOwned = "not-owned"
+	// CodeFieldConflict: server-side apply refused to take fields another
+	// field manager owns.
+	CodeFieldConflict = "field-conflict"
+	// CodeReleaseLocked: another ct holds the release's Lease.
+	CodeReleaseLocked = "release-locked"
 )
 
 // Frame is a position in a .ct/.ts source file.
@@ -59,6 +91,9 @@ func (f Frame) String() string {
 type Diagnostic struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Release is the Release file being rendered (ct render), when there
+	// is one; File is then relative to that release's package.
+	Release string `json:"release,omitempty"`
 	// File/Line/Column locate the problem in the user's sources: the bad
 	// line for bundle errors, the throwing line for runtime errors, or the
 	// call that registered the object for manifest errors.
@@ -127,6 +162,10 @@ func (d Diagnostic) Location() string {
 //	  hint: container fields go under spec.template.spec.containers[]
 func (d Diagnostic) String() string {
 	var b strings.Builder
+	if d.Release != "" {
+		b.WriteString(d.Release)
+		b.WriteString(": ")
+	}
 	if loc := d.Location(); loc != "" {
 		b.WriteString(loc)
 		b.WriteString(": ")

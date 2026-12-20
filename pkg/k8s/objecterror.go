@@ -35,3 +35,29 @@ func (e *UnknownKindError) Error() string {
 	}
 	return fmt.Sprintf("the cluster does not serve kind %q in apiVersion %q", e.Kind, e.APIVersion)
 }
+
+// NotOwnedError: the object exists and does not belong to the release
+// (no instance label, or another release's). ct does not take it over
+// without ApplyOpts.Adopt.
+type NotOwnedError struct {
+	// Owner is the release named by the object's instance label, "" when
+	// it has none.
+	Owner string
+}
+
+func (e *NotOwnedError) Error() string {
+	if e.Owner == "" {
+		return "the object already exists and was not created by this release"
+	}
+	return fmt.Sprintf("the object already exists and belongs to release %q", e.Owner)
+}
+
+// FieldConflictError: server-side apply refused to take fields other field
+// managers own.
+type FieldConflictError struct {
+	Managers []string
+	Fields   []string
+	Message  string
+}
+
+func (e *FieldConflictError) Error() string { return e.Message }

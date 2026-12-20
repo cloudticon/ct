@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/diag"
@@ -56,4 +57,9 @@ func TestExitCode_PlainAndDiagnosticsAre1(t *testing.T) {
 	assert.Equal(t, 1, ExitCode(diag.Errorf(diag.CodeInvalidResource, "bad")))
 	assert.Equal(t, 3, ExitCode(clusterError(errors.New("x"))))
 	assert.Equal(t, 1, ExitCode(clusterError(diag.Errorf(diag.CodeInvalidResource, "bad"))))
+}
+
+func TestClusterError_ReleaseLockedIsAClusterError(t *testing.T) {
+	err := clusterError(fmt.Errorf("applying: %w", diag.List{{Code: diag.CodeReleaseLocked, Message: "locked"}}))
+	assert.Equal(t, ExitCodeCluster, ExitCode(err))
 }

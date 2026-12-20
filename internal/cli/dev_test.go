@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cloudticon/ct/internal/dev"
+	"github.com/cloudticon/ct/pkg/diag"
+	"github.com/cloudticon/ct/pkg/k8s"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,4 +115,13 @@ func TestDevCmd_ExplicitEnvFileIsRequired(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Equal(t, ".env.staging", captured.EnvFile)
 	assert.True(t, captured.EnvFileRequired)
+}
+
+func TestDevError_NotOwnedGetsADevHint(t *testing.T) {
+	obj := k8s.Resource{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}
+	err := devError(fmt.Errorf("applying resources: %w", &k8s.ObjectError{Object: obj, Err: &k8s.NotOwnedError{Owner: "shop"}}))
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeNotOwned, list[0].Code)
+	assert.Contains(t, list[0].Hint, "--name")
 }

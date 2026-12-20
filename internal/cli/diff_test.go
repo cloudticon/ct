@@ -228,3 +228,9 @@ func TestApplyCmd_DryRunDefaultsOff(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, dryRun)
 }
+
+func TestPlanSummary_CountsKeptObjects(t *testing.T) {
+	plan := &k8s.Plan{Objects: []k8s.PlannedObject{{Action: k8s.ActionKeep}, {Action: k8s.ActionPrune}}}
+	assert.Equal(t, "Plan: 0 to create, 0 to change, 1 to prune, 0 unchanged, 1 kept (not pruned).", planSummary(plan))
+	assert.Equal(t, "Plan: 0 to create, 0 to change, 0 to prune, 0 unchanged.", planSummary(&k8s.Plan{}))
+}

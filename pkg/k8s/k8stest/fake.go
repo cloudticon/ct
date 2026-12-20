@@ -40,12 +40,14 @@ type ApplyCall struct {
 	Namespace string
 	Release   string
 	Resources []k8s.Resource
+	Opts      k8s.ApplyOpts
 }
 
 // DeleteCall records one DeleteRelease invocation.
 type DeleteCall struct {
 	Namespace string
 	Release   string
+	Opts      k8s.DeleteOpts
 }
 
 // ExecCall records one Exec / ExecPod invocation. Pod is set only for ExecPod
@@ -174,7 +176,7 @@ func (f *Fake) SetPodHealthy(ns, name string, healthy bool) bool {
 
 // --- Cluster implementation ---
 
-func (f *Fake) ApplyRelease(ctx context.Context, ns, release string, resources []k8s.Resource) error {
+func (f *Fake) ApplyRelease(ctx context.Context, ns, release string, resources []k8s.Resource, opts k8s.ApplyOpts) error {
 	ns = f.resolveNS(ns)
 	if f.ApplyHook != nil {
 		if err := f.ApplyHook(ns, release, resources); err != nil {
@@ -199,7 +201,7 @@ func (f *Fake) ApplyRelease(ctx context.Context, ns, release string, resources [
 		f.Releases[ns] = map[string][]k8s.ResourceRef{}
 	}
 	f.Releases[ns][release] = refs
-	f.ApplyCalls = append(f.ApplyCalls, ApplyCall{Namespace: ns, Release: release, Resources: resources})
+	f.ApplyCalls = append(f.ApplyCalls, ApplyCall{Namespace: ns, Release: release, Resources: resources, Opts: opts})
 	return nil
 }
 
@@ -266,7 +268,7 @@ func plannedOf(ref k8s.ResourceRef, ns string, action k8s.Action) k8s.PlannedObj
 	return k8s.PlannedObject{Action: action, APIVersion: ref.APIVersion, Kind: ref.Kind, Namespace: ns, Name: ref.Name}
 }
 
-func (f *Fake) DeleteRelease(ctx context.Context, ns, release string) (int, error) {
+func (f *Fake) DeleteRelease(ctx context.Context, ns, release string, opts k8s.DeleteOpts) (int, error) {
 	ns = f.resolveNS(ns)
 	if f.DeleteHook != nil {
 		return f.DeleteHook(ns, release)
@@ -275,11 +277,11 @@ func (f *Fake) DeleteRelease(ctx context.Context, ns, release string) (int, erro
 	defer f.mu.Unlock()
 	refs := f.Releases[ns][release]
 	delete(f.Releases[ns], release)
-	f.DeleteCalls = append(f.DeleteCalls, DeleteCall{Namespace: ns, Release: release})
+	f.DeleteCalls = append(f.DeleteCalls, DeleteCall{Namespace: ns, Release: release, Opts: opts})
 	return len(refs), nil
 }
 
-func (f *Fake) PlanDelete(ctx context.Context, ns, release string) ([]k8s.ResourceRef, string, error) {
+func (f *Fake) PlanDelete(ctx context.Context, ns, release string, opts k8s.DeleteOpts) ([]k8s.ResourceRef, string, error) {
 	ns = f.resolveNS(ns)
 	f.mu.Lock()
 	defer f.mu.Unlock()

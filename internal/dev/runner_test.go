@@ -323,7 +323,7 @@ func TestRunDevDelete_DeletesReleaseAndReportsCount(t *testing.T) {
 			"apiVersion": "v1", "kind": "Service",
 			"metadata": map[string]interface{}{"name": "web-svc", "namespace": "test-ns"},
 		},
-	})
+	}, k8s.ApplyOpts{})
 
 	stdout := &bytes.Buffer{}
 	require.NoError(t, runDevDelete(context.Background(), fake, "test-ns", RunOpts{
@@ -1272,6 +1272,8 @@ dev("my-dev-web", { terminal: "sh" })
 	require.Len(t, fake.ApplyCalls, 1)
 	meta := fake.ApplyCalls[0].Resources[0]["metadata"].(map[string]interface{})
 	assert.Equal(t, "my-dev-web", meta["name"])
+	assert.True(t, fake.ApplyCalls[0].Opts.ForceConflicts, "dev re-applies over fields controllers and kubectl touched")
+	assert.False(t, fake.ApplyCalls[0].Opts.Adopt, "dev never takes over another release's objects")
 }
 
 // The health watcher watches the pod resolved when the session starts; the

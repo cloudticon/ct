@@ -33,6 +33,9 @@ func newDiffCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "re-download the remote source and imported packages instead of using ~/.ct/cache")
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context to use")
 	cmd.Flags().BoolVar(&opts.createNamespace, "create-namespace", false, "plan as if apply created the namespace first")
+	addOwnershipFlags(cmd, &opts)
+	cmd.Flags().BoolVar(&opts.PruneNamespaces, "prune-namespaces", false, "plan as if apply pruned Namespaces")
+	cmd.Flags().BoolVar(&opts.PruneCRDs, "prune-crds", false, "plan as if apply pruned CRDs")
 
 	return cmd
 }
@@ -134,6 +137,10 @@ func colorDiff(diff string) string {
 
 // planSummary is the one-line count of a plan.
 func planSummary(plan *k8s.Plan) string {
-	return fmt.Sprintf("Plan: %d to create, %d to change, %d to prune, %d unchanged.",
+	s := fmt.Sprintf("Plan: %d to create, %d to change, %d to prune, %d unchanged",
 		plan.Count(k8s.ActionCreate), plan.Count(k8s.ActionChange), plan.Count(k8s.ActionPrune), plan.Count(k8s.ActionNone))
+	if kept := plan.Count(k8s.ActionKeep); kept > 0 {
+		s += fmt.Sprintf(", %d kept (not pruned)", kept)
+	}
+	return s + "."
 }

@@ -49,12 +49,12 @@ func (lc *liveCluster) scopedClient(ns string) *client {
 
 // Release lifecycle.
 
-func (lc *liveCluster) ApplyRelease(ctx context.Context, ns, release string, resources []Resource) error {
+func (lc *liveCluster) ApplyRelease(ctx context.Context, ns, release string, resources []Resource, opts ApplyOpts) error {
 	c := lc.scopedClient(ns)
 	if ns == "" {
 		ns = c.Namespace
 	}
-	return c.applyRelease(ctx, ns, release, resources)
+	return c.applyRelease(ctx, ns, release, resources, opts)
 }
 
 func (lc *liveCluster) PlanRelease(ctx context.Context, ns, release string, resources []Resource, opts PlanOpts) (*Plan, error) {
@@ -65,22 +65,53 @@ func (lc *liveCluster) PlanRelease(ctx context.Context, ns, release string, reso
 	return c.planRelease(ctx, ns, release, resources, opts)
 }
 
-func (lc *liveCluster) DeleteRelease(ctx context.Context, ns, release string) (int, error) {
+func (lc *liveCluster) DeleteRelease(ctx context.Context, ns, release string, opts DeleteOpts) (int, error) {
 	c := lc.scopedClient(ns)
+	lockNs, err := resolveInventoryNamespace(c, ns)
+	if err != nil {
+		return 0, err
+	}
+	unlock, err := acquireLease(ctx, c, lockNs, release)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	refs, err := loadInventory(ctx, c, ns, release)
 	if err != nil {
 		return 0, fmt.Errorf("loading inventory for release %q: %w", release, err)
 	}
-	if err := c.del(ctx, refs); err != nil {
-		return 0, fmt.Errorf("deleting release resources: %w", err)
+	remove, keep := splitPrunable(refs, opts.DeleteNamespaces, opts.DeleteCRDs)
+	for _, ref := range keep {
+		flag := "--delete-namespaces"
+		if isCRD(ref) {
+			flag = "--delete-crds"
+		}
+		log.Printf("kept %s/%s (pass %s to delete it)", ref.Kind, ref.Name, flag)
+	}
+	deleted, err := c.del(ctx, remove, release, lockNs)
+	if err != nil {
+		return deleted, fmt.Errorf("deleting release resources: %w", err)
+	}
+	if len(keep) > 0 {
+		// Keep tracking what was kept, so a later delete with the flag can
+		// still remove it.
+		inv, err := loadInventoryState(ctx, c, ns, release)
+		if err != nil {
+			return deleted, fmt.Errorf("loading inventory for release %q: %w", release, err)
+		}
+		inv.Refs = keep
+		if err := saveInventoryState(ctx, c, ns, release, inv); err != nil {
+			return deleted, fmt.Errorf("saving inventory: %w", err)
+		}
+		return deleted, nil
 	}
 	if err := deleteInventory(ctx, c, ns, release); err != nil {
-		return 0, fmt.Errorf("deleting release inventory: %w", err)
+		return deleted, fmt.Errorf("deleting release inventory: %w", err)
 	}
-	return len(refs), nil
+	return deleted, nil
 }
 
-func (lc *liveCluster) PlanDelete(ctx context.Context, ns, release string) ([]ResourceRef, string, error) {
+func (lc *liveCluster) PlanDelete(ctx context.Context, ns, release string, opts DeleteOpts) ([]ResourceRef, string, error) {
 	c := lc.scopedClient(ns)
 	target, err := resolveInventoryNamespace(c, ns)
 	if err != nil {
@@ -90,7 +121,18 @@ func (lc *liveCluster) PlanDelete(ctx context.Context, ns, release string) ([]Re
 	if err != nil {
 		return nil, "", fmt.Errorf("loading inventory for release %q: %w", release, err)
 	}
-	return orderForDelete(refs), target, nil
+	remove, _ := splitPrunable(refs, opts.DeleteNamespaces, opts.DeleteCRDs)
+	var owned []ResourceRef
+	for _, ref := range remove {
+		live, err := c.ownedLive(ctx, ref, release, target)
+		if err != nil {
+			return nil, "", err
+		}
+		if live != nil {
+			owned = append(owned, ref)
+		}
+	}
+	return orderForDelete(owned), target, nil
 }
 
 func (lc *liveCluster) ListReleases(ctx context.Context, ns string, allNs bool) ([]ReleaseInfo, error) {

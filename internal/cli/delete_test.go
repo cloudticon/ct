@@ -130,3 +130,14 @@ func TestRunDelete_DryRunUnknownReleaseNamesReleaseAndNamespace(t *testing.T) {
 	assert.Contains(t, err.Error(), `"prod"`)
 	assert.Equal(t, ExitCodeError, ExitCode(err))
 }
+
+func TestDeleteCmd_PassesNamespaceAndCRDFlags(t *testing.T) {
+	fake := withFakeCluster(t)
+	seedRelease(t, fake, "prod", "rel", 1)
+	cmd := newDeleteCmd()
+	cmd.SetArgs([]string{"rel", "-n", "prod", "--delete-namespaces", "--delete-crds", "--context", "kind-ct-test"})
+	cmd.SetErr(new(bytes.Buffer))
+	require.NoError(t, cmd.Execute())
+	require.Len(t, fake.DeleteCalls, 1)
+	assert.Equal(t, k8s.DeleteOpts{DeleteNamespaces: true, DeleteCRDs: true}, fake.DeleteCalls[0].Opts)
+}

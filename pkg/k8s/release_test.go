@@ -45,12 +45,19 @@ func newReleaseTestClient(t *testing.T) (*client, *dynamicfake.FakeDynamicClient
 			APIResources: []metav1.APIResource{
 				{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
 				{Name: "services", Kind: "Service", Namespaced: true},
+				{Name: "namespaces", Kind: "Namespace", Namespaced: false},
 			},
 		},
 		{
 			GroupVersion: "apps/v1",
 			APIResources: []metav1.APIResource{
 				{Name: "deployments", Kind: "Deployment", Namespaced: true},
+			},
+		},
+		{
+			GroupVersion: "apiextensions.k8s.io/v1",
+			APIResources: []metav1.APIResource{
+				{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition", Namespaced: false},
 			},
 		},
 	}
@@ -121,7 +128,7 @@ func TestApplyRelease_HappyPath(t *testing.T) {
 		},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.NoError(t, err)
 
 	var patchCount, deleteCount int
@@ -155,6 +162,7 @@ func TestApplyRelease_PrunesOrphans(t *testing.T) {
 		{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", Namespace: "test-ns"},
 		{APIVersion: "v1", Kind: "Service", Name: "old-svc", Namespace: "test-ns"},
 	})
+	seedLive(t, dynClient, gvrService, "v1", "Service", "test-ns", "old-svc", "uid-old", "my-release")
 
 	resources := []Resource{
 		{
@@ -164,7 +172,7 @@ func TestApplyRelease_PrunesOrphans(t *testing.T) {
 		},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.NoError(t, err)
 
 	var deletedNames []string
@@ -192,7 +200,7 @@ func TestApplyRelease_NoOrphans_SameResources(t *testing.T) {
 		},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.NoError(t, err)
 
 	var deleteCount int
@@ -220,7 +228,7 @@ func TestApplyRelease_ApplyError(t *testing.T) {
 		},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "applying resources")
 }
@@ -228,7 +236,7 @@ func TestApplyRelease_ApplyError(t *testing.T) {
 func TestApplyRelease_LoadInventoryError(t *testing.T) {
 	c, _ := newReleaseTestClient(t)
 
-	err := c.applyRelease(context.Background(), "test-ns", "", []Resource{})
+	err := c.applyRelease(context.Background(), "test-ns", "", []Resource{}, ApplyOpts{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "loading inventory")
 }
@@ -241,7 +249,7 @@ func TestApplyRelease_InvalidResourceRef(t *testing.T) {
 		{"kind": "ConfigMap"},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "building resource refs")
 }
@@ -250,7 +258,7 @@ func TestApplyRelease_EmptyResources(t *testing.T) {
 	c, _ := newReleaseTestClient(t)
 	c.Namespace = "test-ns"
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", []Resource{})
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", []Resource{}, ApplyOpts{})
 	require.NoError(t, err)
 }
 
@@ -271,7 +279,7 @@ func TestApplyRelease_FailedApplyKeepsNewObjectsTracked(t *testing.T) {
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg", "namespace": "test-ns"}},
 	}
 
-	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources)
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
 	require.Error(t, err)
 
 	refs, err := loadInventory(context.Background(), c, "test-ns", "my-release")
@@ -290,11 +298,12 @@ func TestApplyRelease_PrunesObjectsFromAFailedRun(t *testing.T) {
 		{APIVersion: "v1", Kind: "ConfigMap", Name: "cfg", Namespace: "test-ns"},
 		{APIVersion: "v1", Kind: "Service", Name: "leftover", Namespace: "test-ns"},
 	})
+	seedLive(t, dynClient, gvrService, "v1", "Service", "test-ns", "leftover", "uid-left", "my-release")
 
 	resources := []Resource{
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg", "namespace": "test-ns"}},
 	}
-	require.NoError(t, c.applyRelease(context.Background(), "test-ns", "my-release", resources))
+	require.NoError(t, c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{}))
 
 	var deleted []string
 	for _, a := range dynClient.Actions() {

@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 type PackageRef struct {
@@ -77,14 +80,41 @@ func (r *PackageRef) CacheKey() string {
 	return filepath.Join(r.Host, r.Owner, r.Repo+"@"+version)
 }
 
-// packageDir is where a package lives in the cache. It refuses paths that
-// would land outside the cache directory.
-func packageDir(ref *PackageRef) (string, error) {
-	cacheBase, err := CacheDir()
-	if err != nil {
-		return "", err
+// Cache is a package cache rooted at Dir. The zero value is not usable;
+// use Default or set Dir.
+type Cache struct {
+	Dir string
+	// Fetcher downloads a package into an empty directory: the commit
+	// given, or the ref's version when commit is "". It returns the commit
+	// it fetched. nil means git.
+	Fetcher func(ref *PackageRef, commit, dir string) (string, error)
+}
+
+// Default is the cache in $CT_CACHE_DIR, or ~/.ct/cache when that is unset.
+// The environment is read on every call, so tests and callers can change it.
+func Default() (*Cache, error) {
+	if dir := os.Getenv("CT_CACHE_DIR"); dir != "" {
+		return &Cache{Dir: dir}, nil
 	}
-	dir := filepath.Join(cacheBase, ref.CacheKey())
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil, fmt.Errorf("no package cache directory: set CT_CACHE_DIR (the home directory is unknown)")
+	}
+	return &Cache{Dir: filepath.Join(home, ".ct", "cache")}, nil
+}
+
+// PackageDir is where a package lives in the cache. It refuses paths that
+// would land outside the cache directory.
+func (c *Cache) PackageDir(ref *PackageRef) (string, error) {
+	return c.keyDir(ref, ref.CacheKey())
+}
+
+func (c *Cache) keyDir(ref *PackageRef, key string) (string, error) {
+	if c == nil || c.Dir == "" {
+		return "", errors.New("package cache directory is not set")
+	}
+	cacheBase := c.Dir
+	dir := filepath.Join(cacheBase, key)
 	if rel, err := filepath.Rel(cacheBase, dir); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("package %s resolves outside the cache directory", ref.GitURL())
 	}
@@ -105,23 +135,42 @@ func (r *PackageRef) GitURL() string {
 	return "https://" + path.Join(r.Host, r.Owner, r.Repo) + ".git"
 }
 
+// CacheDir is the directory of the default cache.
 func CacheDir() (string, error) {
-	home, err := os.UserHomeDir()
+	c, err := Default()
 	if err != nil {
-		return "", fmt.Errorf("resolving home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, ".ct", "cache"), nil
+	return c.Dir, nil
+}
+
+// Resolve resolves a package in the default cache.
+func Resolve(rawURL string) (string, error) {
+	c, err := Default()
+	if err != nil {
+		return "", err
+	}
+	return c.Resolve(rawURL)
+}
+
+// Invalidate removes a package from the default cache.
+func Invalidate(rawURL string) error {
+	c, err := Default()
+	if err != nil {
+		return err
+	}
+	return c.Invalidate(rawURL)
 }
 
 // Resolve returns the local directory for a cached package.
 // If the package is not cached, it is downloaded first.
-func Resolve(rawURL string) (string, error) {
+func (c *Cache) Resolve(rawURL string) (string, error) {
 	ref, err := ParsePackageURL(rawURL)
 	if err != nil {
 		return "", err
 	}
 
-	pkgDir, err := packageDir(ref)
+	pkgDir, err := c.PackageDir(ref)
 	if err != nil {
 		return "", err
 	}
@@ -130,7 +179,15 @@ func Resolve(rawURL string) (string, error) {
 		return pkgDir, nil
 	}
 
-	if err := download(ref, pkgDir); err != nil {
+	if c.Fetcher != nil {
+		err = c.install(ref, func(tmp string) (string, error) {
+			_, err := c.Fetcher(ref, "", tmp)
+			return pkgDir, err
+		})
+	} else {
+		err = download(ref, pkgDir)
+	}
+	if err != nil {
 		return "", fmt.Errorf("cannot download package %s: %w", ref.Display(), err)
 	}
 
@@ -138,18 +195,29 @@ func Resolve(rawURL string) (string, error) {
 }
 
 // Invalidate removes cached package directory for the provided package URL.
-func Invalidate(rawURL string) error {
+func (c *Cache) Invalidate(rawURL string) error {
 	ref, err := ParsePackageURL(rawURL)
 	if err != nil {
 		return err
 	}
 
-	pkgDir, err := packageDir(ref)
+	pkgDir, err := c.PackageDir(ref)
 	if err != nil {
 		return err
 	}
 	return os.RemoveAll(pkgDir)
 }
+
+// Limits on downloading one package: a hung or huge clone fails instead of
+// blocking a render or filling the disk.
+var (
+	CloneTimeout          = 2 * time.Minute
+	MaxPackageBytes int64 = 256 << 20
+	// gitCommand is the git binary; tests replace it with a fake.
+	gitCommand = "git"
+)
+
+const sizeCheckInterval = 200 * time.Millisecond
 
 // cloneFn fetches a package into an empty directory. Tests replace it.
 var cloneFn = func(ref *PackageRef, dir string) error {
@@ -158,15 +226,79 @@ var cloneFn = func(ref *PackageRef, dir string) error {
 		args = append(args, "--branch", ref.Version)
 	}
 	args = append(args, ref.GitURL(), dir)
+	out, err := runGit(dir, args...)
+	if err != nil {
+		var limit *limitError
+		if errors.As(err, &limit) {
+			return limit
+		}
+		return errors.New(cloneFailureReason(ref, dir, out, err))
+	}
+	return nil
+}
 
-	cmd := exec.Command("git", args...)
+// limitError is a git run stopped by CloneTimeout or MaxPackageBytes.
+type limitError struct{ msg string }
+
+func (e *limitError) Error() string { return e.msg }
+
+// runGit runs git with CloneTimeout and stops it once watchDir grows past
+// MaxPackageBytes. It returns git's combined output.
+func runGit(watchDir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), CloneTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, gitCommand, args...)
 	// Fail instead of waiting for a credential prompt nobody may answer
 	// (CI, AI agents); credential helpers still work.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return errors.New(cloneFailureReason(ref, dir, string(out), err))
+	// A killed git may leave children holding the output pipe open.
+	cmd.WaitDelay = time.Second
+
+	var tooLarge atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(sizeCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if dirSize(watchDir) > MaxPackageBytes {
+					tooLarge.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	out, err := cmd.CombinedOutput()
+	close(done)
+	switch {
+	case tooLarge.Load() || (err == nil && dirSize(watchDir) > MaxPackageBytes):
+		return string(out), &limitError{fmt.Sprintf("package is larger than %d MiB", MaxPackageBytes>>20)}
+	case ctx.Err() == context.DeadlineExceeded:
+		return string(out), &limitError{fmt.Sprintf("git did not finish within %v", CloneTimeout)}
 	}
-	return nil
+	return string(out), err
+}
+
+// dirSize sums the sizes of the regular files under dir.
+func dirSize(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
 }
 
 // cloneFailureReason turns git's multi-line output (which names temporary
@@ -238,4 +370,153 @@ func download(ref *PackageRef, destDir string) error {
 func dirHasFiles(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	return err == nil && len(entries) > 0
+}
+
+var commitRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
+func (c *Cache) commitDir(ref *PackageRef, commit string) (string, error) {
+	if !commitRe.MatchString(commit) {
+		return "", fmt.Errorf("invalid commit %q for %s", commit, ref.Display())
+	}
+	return c.keyDir(ref, filepath.Join(ref.Host, ref.Owner, ref.Repo+"@"+commit))
+}
+
+func (c *Cache) fetcher() func(*PackageRef, string, string) (string, error) {
+	if c.Fetcher != nil {
+		return c.Fetcher
+	}
+	return gitFetch
+}
+
+// Fetch downloads the package's version afresh and stores it under the
+// commit it resolved to (host/owner/repo@<commit>), which never changes
+// afterwards. It returns that directory and the commit.
+func (c *Cache) Fetch(rawURL string) (dir, commit string, err error) {
+	ref, err := ParsePackageURL(rawURL)
+	if err != nil {
+		return "", "", err
+	}
+	err = c.install(ref, func(tmp string) (string, error) {
+		got, err := c.fetcher()(ref, "", tmp)
+		if err != nil {
+			return "", err
+		}
+		commit = got
+		return c.commitDir(ref, got)
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("cannot download package %s: %w", ref.Display(), err)
+	}
+	dir, err = c.commitDir(ref, commit)
+	return dir, commit, err
+}
+
+// ResolveCommit returns the directory of the package at commit, downloading
+// that commit first when it is not cached and download is true.
+func (c *Cache) ResolveCommit(rawURL, commit string, download bool) (string, error) {
+	ref, err := ParsePackageURL(rawURL)
+	if err != nil {
+		return "", err
+	}
+	dir, err := c.commitDir(ref, commit)
+	if err != nil {
+		return "", err
+	}
+	if dirHasFiles(dir) {
+		return dir, nil
+	}
+	if !download {
+		return "", fmt.Errorf("package %s at commit %s is not in the cache", ref.Display(), commit)
+	}
+	err = c.install(ref, func(tmp string) (string, error) {
+		got, err := c.fetcher()(ref, commit, tmp)
+		if err != nil {
+			return "", err
+		}
+		if got != commit {
+			return "", fmt.Errorf("asked for commit %s, got %s", commit, got)
+		}
+		return dir, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("cannot download package %s at commit %s: %w", ref.Display(), commit, err)
+	}
+	return dir, nil
+}
+
+// Lookup returns the cached directory of the package's version without
+// touching the network.
+func (c *Cache) Lookup(rawURL string) (string, bool) {
+	ref, err := ParsePackageURL(rawURL)
+	if err != nil {
+		return "", false
+	}
+	dir, err := c.PackageDir(ref)
+	if err != nil || !dirHasFiles(dir) {
+		return "", false
+	}
+	return dir, true
+}
+
+// install fills a temporary directory with fill, which returns the final
+// directory, and renames it into place; an existing complete entry wins.
+func (c *Cache) install(ref *PackageRef, fill func(tmp string) (string, error)) error {
+	if c == nil || c.Dir == "" {
+		return errors.New("package cache directory is not set")
+	}
+	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
+		return fmt.Errorf("creating cache directory: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp(c.Dir, ".download-*")
+	if err != nil {
+		return fmt.Errorf("creating temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	dest, err := fill(tmpDir)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(tmpDir, ".git")); err != nil {
+		return fmt.Errorf("removing .git: %w", err)
+	}
+	if dirHasFiles(dest) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(dest)
+	if err := os.Rename(tmpDir, dest); err != nil && !dirHasFiles(dest) {
+		return fmt.Errorf("installing %s into cache: %w", ref.Display(), err)
+	}
+	return nil
+}
+
+// gitFetch is the git implementation of Cache.Fetcher.
+func gitFetch(ref *PackageRef, commit, dir string) (string, error) {
+	if commit == "" {
+		if err := cloneFn(ref, dir); err != nil {
+			return "", err
+		}
+	} else {
+		steps := [][]string{
+			{"init", "-q", dir},
+			{"-C", dir, "fetch", "-q", "--depth", "1", ref.GitURL(), commit},
+			{"-C", dir, "checkout", "-q", "--detach", "FETCH_HEAD"},
+		}
+		for _, args := range steps {
+			if out, err := runGit(dir, args...); err != nil {
+				var limit *limitError
+				if errors.As(err, &limit) {
+					return "", limit
+				}
+				return "", errors.New(cloneFailureReason(ref, dir, out, err))
+			}
+		}
+	}
+	out, err := runGit(dir, "-C", dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("reading the commit of %s: %v", ref.Display(), err)
+	}
+	return strings.TrimSpace(out), nil
 }

@@ -3,8 +3,10 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"reflect"
+	"runtime/metrics"
 	"strings"
 	"time"
 
@@ -24,8 +26,33 @@ type ExecuteOpts struct {
 	// shown relative to it.
 	SourceDir string
 	// Timeout aborts scripts that run longer, e.g. an endless loop. Zero
-	// means no limit.
+	// means DefaultTimeout, a negative value no limit.
 	Timeout time.Duration
+	// MemoryLimit aborts a render whose heap grows by more than this many
+	// bytes. Zero means DefaultMemoryLimit. It measures the whole process
+	// heap between script instructions, so it stops runaway loops, not one
+	// huge allocation inside a built-in; it is not a sandbox.
+	MemoryLimit uint64
+	// Now is the clock scripts see through Date; nil means FixedTime, so the
+	// same input always renders the same bytes.
+	Now func() time.Time
+}
+
+// Engine-level limits, so a library caller that sets none still cannot hang
+// or exhaust the process with a runaway script.
+var (
+	DefaultTimeout            = time.Minute
+	DefaultMemoryLimit uint64 = 1 << 30
+)
+
+// FixedTime is what Date.now() and new Date() return during a render.
+// Local-time Date methods also follow time.Local, which the ct CLI pins to
+// UTC; library callers that need identical bytes everywhere do the same.
+var FixedTime = time.Unix(0, 0).UTC()
+
+// seededRandom gives every render the same Math.random() sequence.
+func seededRandom() goja.RandSource {
+	return rand.New(rand.NewPCG(1, 2)).Float64
 }
 
 // Result is a rendered release.
@@ -62,6 +89,12 @@ func Render(opts ExecuteOpts) (*Result, error) {
 	// Endless recursion fails fast with a RangeError and a short stack
 	// instead of growing until the timeout.
 	vm.SetMaxCallStackSize(maxCallStackSize)
+	now := opts.Now
+	if now == nil {
+		now = func() time.Time { return FixedTime }
+	}
+	vm.SetTimeSource(now)
+	vm.SetRandSource(seededRandom())
 	origins := injectGlobals(vm, opts)
 
 	prg, err := goja.Compile(bundleName, opts.JSCode, false)
@@ -69,16 +102,30 @@ func Render(opts ExecuteOpts) (*Result, error) {
 		return nil, diag.Errorf(diag.CodeSyntax, "compiling bundle: %v", err)
 	}
 
-	if opts.Timeout > 0 {
-		timer := time.AfterFunc(opts.Timeout, func() { vm.Interrupt(opts.Timeout) })
+	timeout := opts.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	if timeout > 0 {
+		timer := time.AfterFunc(timeout, func() { vm.Interrupt(timeout) })
 		defer timer.Stop()
 	}
+	memLimit := opts.MemoryLimit
+	if memLimit == 0 {
+		memLimit = DefaultMemoryLimit
+	}
+	stopWatch := watchMemory(vm, memLimit)
+	defer stopWatch()
 
 	if _, err := vm.RunProgram(prg); err != nil {
 		return nil, runtimeDiagnostics(err, opts.SourceDir)
 	}
 
 	resources, err := extractResources(vm)
+	var abort renderAbort
+	if errors.As(err, &abort) {
+		return nil, runtimeDiagnostics(abort.err, opts.SourceDir)
+	}
 	if err != nil {
 		return nil, diag.Errorf(diag.CodeInvalidResource, "%v", err)
 	}
@@ -139,9 +186,13 @@ func checkDuplicates(result *Result) error {
 func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) *[][]diag.Frame {
 	h := NewJSHelper(vm)
 	h.DefineArray("__ct_resources")
-	values := opts.Values
-	if values == nil {
-		values = map[string]interface{}{}
+	// The script may write to Values; give it its own copy so the caller's
+	// map (shared between renders, e.g. ct check's variants) stays intact.
+	values := map[string]interface{}{}
+	if opts.Values != nil {
+		if copied, err := copyValue(opts.Values, map[uintptr]bool{}); err == nil {
+			values = copied.(map[string]interface{})
+		}
 	}
 	h.DefineValue("Values", newValuesGuard(vm, values, opts.SourceDir))
 	h.DefineValue("Release", map[string]interface{}{
@@ -234,6 +285,9 @@ func isProjectPath(p string) bool {
 func runtimeDiagnostics(err error, sourceDir string) error {
 	var interrupted *goja.InterruptedError
 	if errors.As(err, &interrupted) {
+		if _, isMem := interrupted.Value().(memoryLimitError); isMem {
+			return memoryDiagnostic(interrupted, sourceDir)
+		}
 		frames := sourceFrames(interrupted.Stack(), sourceDir)
 		d := diag.Diagnostic{
 			Code:    diag.CodeTimeout,
@@ -333,7 +387,24 @@ func exceptionMessage(ex *goja.Exception) (msg string) {
 	return ex.Error()
 }
 
-func extractResources(vm *goja.Runtime) ([]Resource, error) {
+func extractResources(vm *goja.Runtime) (resources []Resource, err error) {
+	// Exporting runs getters and Proxy traps outside goja's own error
+	// handling: a getter that throws, loops (interrupted by the timeout) or
+	// allocates without end panics here. Turn that into a diagnostic.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		switch e := r.(type) {
+		case *goja.InterruptedError:
+			resources, err = nil, renderAbort{e}
+		case *goja.Exception:
+			resources, err = nil, renderAbort{e}
+		default:
+			panic(r)
+		}
+	}()
 	val := vm.GlobalObject().Get("__ct_resources")
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
 		return nil, fmt.Errorf("__ct_resources is not defined")
@@ -345,7 +416,7 @@ func extractResources(vm *goja.Runtime) ([]Resource, error) {
 		return nil, fmt.Errorf("__ct_resources is not an array, got %T", exported)
 	}
 
-	resources := make([]Resource, 0, len(arr))
+	resources = make([]Resource, 0, len(arr))
 	for i, item := range arr {
 		res, ok := unwrapProxy(item).(map[string]interface{})
 		if !ok {
@@ -413,4 +484,63 @@ func unwrapProxy(v interface{}) interface{} {
 		}
 		v = t.Export()
 	}
+}
+
+// renderAbort carries a JS error raised while exporting the resources.
+type renderAbort struct{ err error }
+
+func (r renderAbort) Error() string { return r.err.Error() }
+
+// memoryLimitError is the interrupt value of a render stopped by the memory
+// watchdog; it holds the limit in bytes.
+type memoryLimitError uint64
+
+func memoryDiagnostic(interrupted *goja.InterruptedError, sourceDir string) error {
+	limit := interrupted.Value().(memoryLimitError)
+	frames := sourceFrames(interrupted.Stack(), sourceDir)
+	d := diag.Diagnostic{
+		Code:    diag.CodeMemoryLimit,
+		Message: fmt.Sprintf("rendering used more than %d MiB of memory", uint64(limit)>>20),
+		Hint:    "look for a loop that keeps adding to an array, string or object around the frames below",
+		Stack:   capFrames(frames),
+	}
+	return diag.List{d.At(userFrame(frames))}
+}
+
+const (
+	heapMetric       = "/memory/classes/heap/objects:bytes"
+	memCheckInterval = 20 * time.Millisecond
+)
+
+// watchMemory interrupts vm when the process heap grows by more than limit
+// bytes over its size at the start. goja has no per-runtime accounting, so
+// this measures the whole process: a coarse but cheap guard against a script
+// that allocates without end. It returns a function that stops the watch.
+func watchMemory(vm *goja.Runtime, limit uint64) func() {
+	sample := []metrics.Sample{{Name: heapMetric}}
+	read := func() uint64 {
+		metrics.Read(sample)
+		if sample[0].Value.Kind() != metrics.KindUint64 {
+			return 0
+		}
+		return sample[0].Value.Uint64()
+	}
+	baseline := read()
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(memCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if cur := read(); cur > baseline && cur-baseline > limit {
+					vm.Interrupt(memoryLimitError(limit))
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
 }

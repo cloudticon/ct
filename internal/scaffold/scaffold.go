@@ -76,12 +76,16 @@ Each diagnostic carries one of these codes (stable; tools match them):
 ` + "`error`, `syntax`, `import`, `async-not-supported`, `runtime`, `timeout`," + `
 ` + "`duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`," + `
 ` + "`invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`," + `
-` + "`invalid-input`, `values`, `unknown-values-key`, `usage`" + `.
+` + "`invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`," + `
+` + "`import-outside-package`, `lock-mismatch`, `package-hash-mismatch`," + `
+` + "`ct-version-mismatch`, `invalid-release`, `secret-data`," + `
+` + "`empty-render`, `not-owned`, `field-conflict`, `release-locked`" + `.
 
 ## Rules
 
 - Imports are URLs (` + "`github.com/<owner>/<repo>@<version>`" + `) or relative paths.
-  There is no npm.
+  There is no npm. Relative imports stay inside the project (` + "`import-outside-package`" + `);
+  ` + "`ct.lock`" + ` pins package versions (` + "`ct lock`" + `), keep it committed.
 - No async/await: rendering is synchronous.
 - Prefer factories from github.com/cloudticon/k8s-factories (` + "`webApp`" + `, ...);
   use primitives from github.com/cloudticon/k8s for other objects.
