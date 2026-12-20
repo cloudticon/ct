@@ -261,3 +261,24 @@ func keys(m map[string]*Schema) []string {
 	}
 	return out
 }
+
+func TestFactoryName(t *testing.T) {
+	for kind, want := range map[string]string{
+		"CSIDriver":               "csiDriver",
+		"CSINode":                 "csiNode",
+		"CSIStorageCapacity":      "csiStorageCapacity",
+		"IPAddress":               "ipAddress",
+		"ConfigMap":               "configMap",
+		"Deployment":              "deployment",
+		"HorizontalPodAutoscaler": "horizontalPodAutoscaler",
+		"APIService":              "apiService",
+		"VolumeAttachment":        "volumeAttachment",
+		"URL":                     "url",
+		"ServiceCIDR":             "serviceCIDR",
+		"":                        "",
+	} {
+		if got := factoryName(kind); got != want {
+			t.Errorf("factoryName(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}

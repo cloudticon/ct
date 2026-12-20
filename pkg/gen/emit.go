@@ -43,7 +43,7 @@ func (e emitter) kind(b *strings.Builder, k Kind) {
 	if k.Group != "" {
 		apiVersion = k.Group + "/" + k.Version
 	}
-	b.WriteString("export const " + lowerFirst(k.Kind) + " = /* @__PURE__ */ resource(" +
+	b.WriteString("export const " + factoryName(k.Kind) + " = /* @__PURE__ */ resource(" +
 		quote(apiVersion) + ", " + quote(k.Kind) + ", {\n")
 	b.WriteString(indent + "scope: " + quote(k.Scope) + ",\n")
 	if len(k.ShortNames) > 0 {
@@ -280,9 +280,16 @@ func quote(s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func lowerFirst(s string) string {
-	if s == "" {
-		return s
+// factoryName turns a kind into its factory's name: the leading run of
+// capitals is lowercased, except its last capital when a lowercase letter
+// follows it (CSIDriver → csiDriver, ConfigMap → configMap, URL → url).
+func factoryName(kind string) string {
+	n := 0
+	for n < len(kind) && kind[n] >= 'A' && kind[n] <= 'Z' {
+		n++
 	}
-	return strings.ToLower(s[:1]) + s[1:]
+	if n > 1 && n < len(kind) && kind[n] >= 'a' && kind[n] <= 'z' {
+		n--
+	}
+	return strings.ToLower(kind[:n]) + kind[n:]
 }
