@@ -692,7 +692,8 @@ ct types [dir] [flags]
 ct gen crd <file|dir|https-url>... [flags]
   -o, --output string         output directory; writes <out>/<group, dots as dashes>/<version>.ts (default "resources")
       --import string         module the generated files import resource and z from (default "../../")
-  (directories are read recursively for *.yaml/*.yml; files are written only after every source was read)
+  (directories are read recursively for *.yaml/*.yml, skipping files without a CustomResourceDefinition;
+   files are written only after every source was read; groups must be DNS subdomains, versions DNS labels)
 
 ct gen kube <version> [flags]
   -o, --output, --import      as in ct gen crd (the core group goes to <out>/core/)

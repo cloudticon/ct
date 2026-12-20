@@ -170,3 +170,47 @@ func TestCRDKinds_ScopeShortNamesCore(t *testing.T) {
 	require.Len(t, kinds, 1)
 	assert.Equal(t, "", kinds[0].Group, `group "core" is the core group`)
 }
+
+func TestCRDKinds_NoCRDIsSentinel(t *testing.T) {
+	_, err := CRDKinds([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x}\n"))
+	require.ErrorIs(t, err, ErrNoCRD)
+}
+
+func crdWith(group, version string) []byte {
+	return []byte(`apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+spec:
+  group: "` + group + `"
+  names: {kind: Apple}
+  scope: Namespaced
+  versions:
+    - name: "` + version + `"
+      served: true
+      schema: {openAPIV3Schema: {type: object}}
+`)
+}
+
+func TestCRDKinds_RejectsUnsafeGroupAndVersion(t *testing.T) {
+	for _, c := range []struct{ group, version string }{
+		{"x.io", "../../evil"},
+		{"x.io", "v1/x"},
+		{"x.io", "V1"},
+		{"x.io", ""},
+		{"../x", "v1"},
+		{"x/y.io", "v1"},
+		{"X.io", "v1"},
+		{"x..io", "v1"},
+	} {
+		_, err := CRDKinds(crdWith(c.group, c.version))
+		require.Error(t, err, "%q %q", c.group, c.version)
+		assert.NotErrorIs(t, err, ErrNoCRD)
+	}
+	for _, c := range []struct{ group, version string }{
+		{"x.io", "v1alpha1"},
+		{"core", "v1"},
+		{"cert-manager.io", "v1"},
+	} {
+		_, err := CRDKinds(crdWith(c.group, c.version))
+		require.NoError(t, err, "%q %q", c.group, c.version)
+	}
+}

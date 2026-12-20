@@ -68,7 +68,8 @@ func newGenCRDCmd() *cobra.Command {
 		Short: "Generate resource() modules from CustomResourceDefinition YAML",
 		Long: "Reads CustomResourceDefinitions from files, directories (every *.yaml and *.yml, recursively, in\n" +
 			"sorted order) and https URLs, and writes one module per group/version of their served versions.\n" +
-			"Other documents in a file are ignored; a file without a CustomResourceDefinition is an error.",
+			"Other documents in a file are ignored. A file argument without a CustomResourceDefinition is an\n" +
+			"error; inside a directory such files are skipped, but the directory must hold at least one.",
 		Example: "ct gen crd ./crds -o resources\n" +
 			"ct gen crd https://github.com/cert-manager/cert-manager/releases/download/v1.16.2/cert-manager.crds.yaml",
 		Args: usageArgs(cobra.MinimumNArgs(1)),
@@ -116,13 +117,26 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 			return usageError(cmd, fmt.Errorf("%s: only https URLs are downloaded", a))
 		}
 	}
+	// sources of every argument; dir[i] is the directory argument source i
+	// was found in, "" for an explicit file or URL
 	var sources []gen.Source
+	var dir, dirArgs []string
 	for _, a := range args {
-		s, err := readCRDSources(a)
+		s, isDir, err := readCRDSources(a)
 		if err != nil {
 			return err
 		}
 		sources = append(sources, s...)
+		if isDir {
+			dirArgs = append(dirArgs, a)
+		}
+		for range s {
+			if isDir {
+				dir = append(dir, a)
+			} else {
+				dir = append(dir, "")
+			}
+		}
 	}
 
 	type gvKey struct{ group, version string }
@@ -133,10 +147,21 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 		last    int               // index of the last source added
 	}
 	modules := map[gvKey]*gvModule{}
+	dirHasCRD := map[string]bool{}
+	var empty []string // sources with CRDs but no served version with a schema
 	for i, src := range sources {
 		kinds, err := gen.CRDKinds(src.Data)
+		if dir[i] != "" && errors.Is(err, gen.ErrNoCRD) {
+			continue // a directory may hold other manifests (kustomization.yaml, ...)
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", src.Name, err)
+		}
+		if dir[i] != "" {
+			dirHasCRD[dir[i]] = true
+		}
+		if len(kinds) == 0 {
+			empty = append(empty, src.Name)
 		}
 		for _, k := range kinds {
 			key := gvKey{k.Group, k.Version}
@@ -157,6 +182,15 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 		}
 	}
 
+	for _, d := range dirArgs {
+		if !dirHasCRD[d] {
+			return fmt.Errorf("%s: no CustomResourceDefinition in any *.yaml or *.yml file", d)
+		}
+	}
+	if len(modules) == 0 {
+		return fmt.Errorf("no served version with openAPIV3Schema in %s", strings.Join(empty, ", "))
+	}
+
 	var files []genFile
 	for key, m := range modules {
 		files = append(files, genFile{
@@ -170,24 +204,24 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 
 // readCRDSources reads one argument of ct gen crd: an https URL, a file or a
 // directory (its *.yaml and *.yml files, recursively, in sorted order).
-func readCRDSources(arg string) ([]gen.Source, error) {
+func readCRDSources(arg string) (sources []gen.Source, isDir bool, err error) {
 	if isURL(arg) {
 		data, err := download(arg)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return []gen.Source{{Name: arg, Data: data}}, nil
+		return []gen.Source{{Name: arg, Data: data}}, false, nil
 	}
 	info, err := os.Stat(arg)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !info.IsDir() {
 		data, err := os.ReadFile(arg)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return []gen.Source{{Name: filepath.Base(arg), Data: data}}, nil
+		return []gen.Source{{Name: filepath.Base(arg), Data: data}}, false, nil
 	}
 	var paths []string
 	err = filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
@@ -200,21 +234,17 @@ func readCRDSources(arg string) ([]gen.Source, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	sort.Strings(paths)
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("%s: no *.yaml or *.yml files", arg)
-	}
-	sources := make([]gen.Source, 0, len(paths))
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		sources = append(sources, gen.Source{Name: filepath.Base(p), Data: data})
 	}
-	return sources, nil
+	return sources, true, nil
 }
 
 func runGenKube(cmd *cobra.Command, version string, groupVersions []string, out, importPath, source string) error {
@@ -277,12 +307,12 @@ func runGenKube(cmd *cobra.Command, version string, groupVersions []string, out,
 func parseGroupVersion(s string) (group, version string, err error) {
 	parts := strings.Split(strings.TrimSpace(s), "/")
 	switch {
-	case len(parts) == 1 && parts[0] != "":
+	case len(parts) == 1 && gen.ValidVersion(parts[0]):
 		return "", parts[0], nil
-	case len(parts) == 2 && parts[0] != "" && parts[1] != "":
+	case len(parts) == 2 && parts[0] != "" && parts[0] != "core" && gen.ValidGroup(parts[0]) && gen.ValidVersion(parts[1]):
 		return parts[0], parts[1], nil
 	}
-	return "", "", fmt.Errorf("invalid group-version %q: want v1 or <group>/<version>, e.g. apps/v1", s)
+	return "", "", fmt.Errorf("invalid group-version %q: want v1 or <group>/<version> (a DNS subdomain and a DNS label), e.g. apps/v1", s)
 }
 
 // kubeFile is the name of a group-version's file in api/openapi-spec/v3.
