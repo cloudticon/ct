@@ -3,6 +3,7 @@ package packages
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -122,4 +123,29 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	slices.SortFunc(keys, cmp.Compare)
 	return keys
+}
+
+// NameImporters returns reqs with each Importer (a file path) replaced by
+// the package whose directory holds that file — the innermost directory of
+// dirURL (directory → package URL), named by its display name — or
+// MainPackage. ct lock and a render's version-conflict name importers alike.
+func NameImporters(reqs []Request, dirURL map[string]string) []Request {
+	out := slices.Clone(reqs)
+	for i, r := range out {
+		by, byDir := MainPackage, ""
+		for dir, u := range dirURL {
+			rel, err := filepath.Rel(dir, r.Importer)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				continue
+			}
+			if len(dir) > len(byDir) || (len(dir) == len(byDir) && dir < byDir) {
+				by, byDir = u, dir
+			}
+		}
+		if ref, err := cache.ParsePackageURL(by); err == nil {
+			by = ref.Display()
+		}
+		out[i].Importer = by
+	}
+	return out
 }

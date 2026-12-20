@@ -14,6 +14,7 @@ import (
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/cloudticon/ct/pkg/lock"
+	"github.com/cloudticon/ct/pkg/packages"
 	"github.com/spf13/cobra"
 )
 
@@ -84,8 +85,9 @@ func runLock(cmd *cobra.Command, dir string, update bool) error {
 }
 
 // maxSelectRounds bounds how often lockPins re-bundles while the selected
-// versions keep moving (each round can only raise them).
-const maxSelectRounds = 10
+// versions keep moving (each round can only raise them). A variable so a
+// test can reach the bound with a small graph.
+var maxSelectRounds = 10
 
 // fetchedPin is a package fetched (or taken from the old lock) at its own
 // version, and its directory.
@@ -108,6 +110,9 @@ type fetchedPin struct {
 func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]lock.Package, error) {
 	var mu sync.Mutex
 	requested := map[string]bool{}
+	// importers: url → who asked for it (packages.NameImporters) → the
+	// last round that asked, so ct lock's conflicts name them.
+	importers := map[string]map[string]int{}
 	fetched := map[string]fetchedPin{}
 	// Without --update, the first attempt bundles under the old lock's
 	// selections. If it requests exactly the URLs the old lock pins, the
@@ -148,6 +153,7 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 			return fp.dir, nil
 		}
 		_, bundleErr := tr.Bundle(entry)
+		recordImporters(importers, tr.Requests(), fetched, round)
 
 		if seeded {
 			seeded = false
@@ -160,13 +166,14 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 			// The imports changed: start again without the seed, with a
 			// full budget of rounds.
 			clear(requested)
+			clear(importers)
 			maps.DeleteFunc(fetched, func(_ string, fp fetchedPin) bool { return fp.fromSelected })
 			selected = map[string]string{}
 			round = 0
 			continue
 		}
 
-		next, err := lock.Select(mapKeys(requested))
+		next, err := lock.Select(selectRequests(requested, importers, round))
 		if err != nil {
 			return nil, err
 		}
@@ -188,6 +195,45 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 		}
 		selected = next
 	}
+}
+
+// recordImporters notes, for every import of the round's bundle, who asked
+// for it: the package version whose directory holds the importing file
+// (named by the URL that was fetched into it) or the main package.
+func recordImporters(importers map[string]map[string]int, reqs []packages.Request, fetched map[string]fetchedPin, round int) {
+	dirURL := map[string]string{}
+	for resolved, fp := range fetched {
+		if u, ok := dirURL[fp.dir]; !ok || packages.CompareURLs(resolved, u) < 0 {
+			dirURL[fp.dir] = resolved
+		}
+	}
+	for _, r := range packages.NameImporters(reqs, dirURL) {
+		if importers[r.URL] == nil {
+			importers[r.URL] = map[string]int{}
+		}
+		importers[r.URL][r.Importer] = round
+	}
+}
+
+// selectRequests lists every requested URL for lock.Select with who asked
+// for it; an importer not seen in this round is Earlier. Sorted.
+func selectRequests(requested map[string]bool, importers map[string]map[string]int, round int) []lock.Request {
+	var out []lock.Request
+	for _, url := range mapKeys(requested) {
+		if len(importers[url]) == 0 {
+			out = append(out, lock.Request{URL: url})
+			continue
+		}
+		names := make([]string, 0, len(importers[url]))
+		for name := range importers[url] {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			out = append(out, lock.Request{URL: url, Importer: name, Earlier: importers[url][name] < round})
+		}
+	}
+	return out
 }
 
 // sameURLs reports whether requested holds exactly the URLs old pins.

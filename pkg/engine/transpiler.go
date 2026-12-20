@@ -105,6 +105,22 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	return string(result.OutputFiles[0].Contents), nil
 }
 
+// Requests returns the package imports of the last Bundle (also of one that
+// failed after resolving), sorted by URL, then importer: Importer is the
+// path of the importing file (packages.NameImporters names it).
+func (t *Transpiler) Requests() []packages.Request {
+	t.mu.Lock()
+	reqs := slices.Clone(t.requests)
+	t.mu.Unlock()
+	slices.SortFunc(reqs, func(a, b packages.Request) int {
+		if c := strings.Compare(a.URL, b.URL); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Importer, b.Importer)
+	})
+	return reqs
+}
+
 func (t *Transpiler) resetRequests() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -137,23 +153,7 @@ func (t *Transpiler) bundleConflicts() diag.List {
 			dirURL[r.Dir] = r.URL
 		}
 	}
-	for i, r := range reqs {
-		by, byDir := packages.MainPackage, ""
-		for dir, u := range dirURL {
-			rel, err := filepath.Rel(dir, r.Importer)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-				continue
-			}
-			if len(dir) > len(byDir) || (len(dir) == len(byDir) && dir < byDir) {
-				by, byDir = u, dir
-			}
-		}
-		if ref, err := cache.ParsePackageURL(by); err == nil {
-			by = ref.Display()
-		}
-		reqs[i].Importer = by
-	}
-	return packages.Conflicts(reqs)
+	return packages.Conflicts(packages.NameImporters(reqs, dirURL))
 }
 
 func (t *Transpiler) buildOptions(entry, baseDir string) api.BuildOptions {

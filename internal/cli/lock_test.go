@@ -299,6 +299,8 @@ __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fv 
 `, nil)
 	_, err := runCmd(t, "lock", dir)
 	assert.Equal(t, diag.CodeVersionConflict, diagCode(t, err))
+	assert.Contains(t, err.Error(), "package github.com/acme/k8s is imported at 2 versions that cannot be ordered: "+
+		"master (by github.com/acme/factories@v1.0.0), v1.0.0 (by main package)")
 	_, statErr := os.Stat(filepath.Join(dir, lock.FileName))
 	assert.True(t, os.IsNotExist(statErr), "no lock is written")
 }
@@ -535,4 +537,38 @@ __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: av 
 	out, err := runCmd(t, "template", "demo", dir, "--locked")
 	require.NoError(t, err)
 	assert.Contains(t, out, "name: 1.34.0-f2-f2")
+}
+
+// Selection stops after maxSelectRounds rounds and names the packages whose
+// versions still move. A graph needs as many rounds as its selections pull
+// in imports that were not loaded before; with the bound at 1, the first
+// selection of this graph is already too many.
+func TestLock_SelectionRoundsAreBounded(t *testing.T) {
+	orig := maxSelectRounds
+	maxSelectRounds = 1
+	t.Cleanup(func() { maxSelectRounds = orig })
+	useFakeRemote(t, map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@v1.35.0";`,
+		"acme/k8s@v1.33.2":      `export const v = "1.33.2";`,
+		"acme/k8s@v1.35.0":      `export { w as v } from "github.com/acme/lib@v2.0.0";`,
+		"acme/lib@v1.0.0":       `export const w = "lib1";`,
+		"acme/lib@v2.0.0":       `export const w = "lib2";`,
+	})
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.33.2";
+import { w } from "github.com/acme/lib@v1.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fv + "-" + v + "-" + w } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.Error(t, err)
+	assert.Equal(t, "selecting package versions did not settle after 1 rounds; still moving: github.com/acme/k8s, github.com/acme/lib", err.Error())
+	_, statErr := os.Stat(filepath.Join(dir, lock.FileName))
+	assert.True(t, os.IsNotExist(statErr), "no lock is written")
+}
+
+func TestChangedModules(t *testing.T) {
+	assert.Empty(t, changedModules(map[string]string{"a": "v1"}, map[string]string{"a": "v1"}))
+	assert.Equal(t, []string{"a", "b", "c"}, changedModules(
+		map[string]string{"a": "v1", "c": "v1"},
+		map[string]string{"a": "v2", "b": "v1"}))
 }
