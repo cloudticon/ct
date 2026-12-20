@@ -41,6 +41,11 @@ type Options struct {
 	RenderNames func(projectDir string, resolve func(url string) (string, error)) []string
 	// Now is the clock, for retrying failed downloads; nil means time.Now.
 	Now func() time.Time
+	// AfterFunc runs f after d, in its own goroutine, and returns a function
+	// that stops the timer (true if it stopped it before f ran), like
+	// time.AfterFunc and (*time.Timer).Stop; it times the stamp re-touches.
+	// nil means time.AfterFunc.
+	AfterFunc func(d time.Duration, f func()) (stop func() bool)
 }
 
 // DefaultStampPath is the stamp file of this process.
@@ -73,9 +78,11 @@ type server struct {
 	names    map[string]namesEntry // by project dir, across openProject
 	stampAt  time.Time             // mtime last given to the stamp
 	stampGen int
+	retouch  retouchState
 
-	results chan fetchResult
-	done    chan struct{} // closed when Serve returns
+	results  chan fetchResult
+	retouchC chan int      // a re-touch timer fired; carries its generation
+	done     chan struct{} // closed when Serve returns
 }
 
 type loadedProject struct {
@@ -99,6 +106,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		owners:   map[string]string{},
 		names:    map[string]namesEntry{},
 		results:  make(chan fetchResult),
+		retouchC: make(chan int),
 		done:     make(chan struct{}),
 	}
 	if s.stamp == "" {
@@ -112,6 +120,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	}
 	defer os.Remove(s.stamp)
 	defer close(s.done)
+	defer s.cancelRetouch()
 
 	msgs := make(chan []byte)
 	readErr := make(chan error, 1)
@@ -146,6 +155,8 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 			}
 		case r := <-s.results:
 			s.finishFetch(r)
+		case gen := <-s.retouchC:
+			s.fireRetouch(gen)
 		}
 	}
 }
@@ -209,6 +220,8 @@ func decodeParams(raw json.RawMessage, v any) *ResponseError {
 // openProject starts afresh: projects load again (ct.lock, vendor/ and
 // values changes are seen) and failed downloads are retried.
 func (s *server) openProject(p OpenProjectParams) OpenProjectResult {
+	// TypeScript watches the stamp again and learns its current mtime.
+	s.cancelRetouch()
 	s.projects = map[string]*loadedProject{}
 	s.retryFetches()
 	files := []string{s.stamp}

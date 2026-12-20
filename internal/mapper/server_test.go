@@ -36,6 +36,10 @@ type client struct {
 	nextID int
 	done   chan error
 	stamp  string
+
+	closeOnce sync.Once
+	drain     func()
+	err       error
 }
 
 // startServer runs Serve over pipes. Closing the client's input ends it.
@@ -52,16 +56,24 @@ func startServer(t *testing.T, opts mapper.Options) *client {
 		outW.Close()
 		c.done <- err
 	}()
-	t.Cleanup(func() {
-		inW.Close()
-		go io.Copy(io.Discard, outR) // let a pending write finish
+	c.drain = func() { go io.Copy(io.Discard, outR) } // let a pending write finish
+	t.Cleanup(func() { c.close() })
+	return c
+}
+
+// close ends the client's input and waits (bounded) for Serve to return,
+// once; it returns Serve's error.
+func (c *client) close() error {
+	c.closeOnce.Do(func() {
+		c.in.Close()
+		c.drain()
 		select {
-		case <-c.done:
+		case c.err = <-c.done:
 		case <-time.After(10 * time.Second):
-			t.Error("Serve did not return after its input closed")
+			c.t.Error("Serve did not return after its input closed")
 		}
 	})
-	return c
+	return c.err
 }
 
 func (c *client) send(v any) {
@@ -754,4 +766,128 @@ func TestServer_VendoredDownloadFailureMessage(t *testing.T) {
 	require.Len(t, res.Diagnostics, 2)
 	assert.Equal(t, "github.com/o/r@v1 is not vendored: run ct vendor", res.Diagnostics[0].MessageText)
 	assert.Equal(t, "github.com/o/other@v1 is not pinned in ct.lock: run ct lock, then ct vendor", res.Diagnostics[1].MessageText)
+}
+
+// fakeTimers is Options.AfterFunc for tests: timers fire only when the test
+// calls fire.
+type fakeTimers struct{ started chan *fakeTimer }
+
+type fakeTimer struct {
+	d       time.Duration
+	f       func()
+	stopped atomic.Bool
+}
+
+func newFakeTimers() *fakeTimers { return &fakeTimers{started: make(chan *fakeTimer, 100)} }
+
+func (ft *fakeTimers) AfterFunc(d time.Duration, f func()) func() bool {
+	tm := &fakeTimer{d: d, f: f}
+	ft.started <- tm
+	return func() bool { return !tm.stopped.Swap(true) }
+}
+
+// next returns the next timer started, waiting (bounded) for it.
+func (ft *fakeTimers) next(t *testing.T) *fakeTimer {
+	t.Helper()
+	select {
+	case tm := <-ft.started:
+		return tm
+	case <-time.After(10 * time.Second):
+		t.Fatal("no timer was started")
+		return nil
+	}
+}
+
+// none checks that no timer was started.
+func (ft *fakeTimers) none(t *testing.T, msg string) {
+	t.Helper()
+	select {
+	case tm := <-ft.started:
+		t.Errorf("unexpected timer of %v: %s", tm.d, msg)
+	default:
+	}
+}
+
+// stampGen reads the touch counter the server writes into the stamp.
+func stampGen(t *testing.T, stamp string) string {
+	t.Helper()
+	b, err := os.ReadFile(stamp)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// startFinishedFetch opens a project, transforms a file with a missing
+// package whose download succeeds at once, and returns the first re-touch
+// timer, started when the download finished and touched the stamp.
+func startFinishedFetch(t *testing.T, cl *client, timers *fakeTimers) *fakeTimer {
+	t.Helper()
+	cl.open("p1")
+	res := cl.transform(filepath.Join(newProject(t), "main.ct"), "import \""+pkgURL+"\";\n")
+	require.Len(t, res.Diagnostics, 1)
+	require.Equal(t, 99001, res.Diagnostics[0].Code)
+	return timers.next(t)
+}
+
+func TestServer_RetouchesStampUntilOpenProject(t *testing.T) {
+	c, _ := newCache(t)
+	timers := newFakeTimers()
+	var fetches atomic.Int32
+	cl := startServer(t, mapper.Options{Cache: c, AfterFunc: timers.AfterFunc, Fetch: func(*mapper.Project, string) error {
+		fetches.Add(1)
+		return nil
+	}})
+	tm := startFinishedFetch(t, cl, timers)
+
+	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second} {
+		if i > 0 {
+			tm = timers.next(t)
+		}
+		assert.Equal(t, want, tm.d, "re-touch %d", i)
+		before := modTime(t, cl.stamp)
+		gen := stampGen(t, cl.stamp)
+		tm.f()
+		waitStampAfter(t, cl.stamp, before)
+		assert.NotEqual(t, gen, stampGen(t, cl.stamp), "re-touch %d rewrites the stamp", i)
+	}
+	// The serve loop handles the last re-touch before this request.
+	require.Nil(t, cl.call("initialize", mapper.InitializeParams{}).Error)
+	timers.none(t, "re-touches stop after the last step")
+	assert.Equal(t, int32(1), fetches.Load(), "re-touches never download")
+}
+
+func TestServer_OpenProjectCancelsRetouch(t *testing.T) {
+	c, _ := newCache(t)
+	timers := newFakeTimers()
+	cl := startServer(t, mapper.Options{Cache: c, AfterFunc: timers.AfterFunc, Fetch: func(*mapper.Project, string) error { return nil }})
+	tm := startFinishedFetch(t, cl, timers)
+
+	cl.open("p1")
+	assert.True(t, tm.stopped.Load(), "openProject stops the pending re-touch")
+	gen := stampGen(t, cl.stamp)
+	tm.f() // a timer that fired just before it was stopped
+	require.Nil(t, cl.call("initialize", mapper.InitializeParams{}).Error)
+	assert.Equal(t, gen, stampGen(t, cl.stamp), "no re-touch after openProject")
+	timers.none(t, "no re-touch after openProject")
+}
+
+func TestServe_ShutdownCancelsRetouch(t *testing.T) {
+	c, _ := newCache(t)
+	timers := newFakeTimers()
+	cl := startServer(t, mapper.Options{Cache: c, AfterFunc: timers.AfterFunc, Fetch: func(*mapper.Project, string) error { return nil }})
+	tm := startFinishedFetch(t, cl, timers)
+
+	require.NoError(t, cl.close())
+	assert.True(t, tm.stopped.Load(), "Serve stops the pending re-touch")
+	fired := make(chan struct{})
+	go func() {
+		tm.f() // a timer that fired as Serve returned
+		close(fired)
+	}()
+	select {
+	case <-fired:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a re-touch firing after Serve returned blocks")
+	}
+	_, err := os.Stat(cl.stamp)
+	assert.True(t, os.IsNotExist(err), "no stamp write after Serve returned")
 }
