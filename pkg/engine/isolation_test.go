@@ -1,0 +1,67 @@
+package engine_test
+
+import (
+	"sort"
+	"testing"
+
+	"github.com/cloudticon/ct/pkg/engine"
+	"github.com/dop251/goja"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRender_DoesNotMutateCallerValues(t *testing.T) {
+	values := map[string]interface{}{
+		"a":    map[string]interface{}{"b": 1},
+		"list": []interface{}{1, 2},
+		"c":    "keep",
+	}
+	before := map[string]interface{}{
+		"a":    map[string]interface{}{"b": 1},
+		"list": []interface{}{1, 2},
+		"c":    "keep",
+	}
+	_, err := engine.Render(engine.ExecuteOpts{
+		JSCode: `Values.a.b = 2; Values.list.push(3); delete Values.c; Values.added = true;`,
+		Values: values,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, before, values)
+}
+
+func TestRender_GlobalsArePinned(t *testing.T) {
+	bare := goja.New()
+	names, err := bare.RunString(`Object.getOwnPropertyNames(globalThis)`)
+	require.NoError(t, err)
+	builtin := map[string]bool{}
+	for _, n := range names.Export().([]interface{}) {
+		builtin[n.(string)] = true
+	}
+
+	result, err := engine.Render(engine.ExecuteOpts{JSCode: `
+		const names = Object.getOwnPropertyNames(globalThis);
+		__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "g" }, data: { names: names.join(",") } });
+	`})
+	require.NoError(t, err)
+	data := result.Resources[0]["data"].(map[string]interface{})
+	var extra []string
+	for _, n := range splitComma(data["names"].(string)) {
+		if !builtin[n] {
+			extra = append(extra, n)
+		}
+	}
+	sort.Strings(extra)
+	assert.Equal(t, []string{"Release", "Values", "__ct_resources"}, extra)
+}
+
+func splitComma(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i <= len(s); i++ {
+		if i == len(s) || s[i] == ',' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return out
+}

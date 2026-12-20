@@ -139,9 +139,13 @@ func checkDuplicates(result *Result) error {
 func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) *[][]diag.Frame {
 	h := NewJSHelper(vm)
 	h.DefineArray("__ct_resources")
-	values := opts.Values
-	if values == nil {
-		values = map[string]interface{}{}
+	// The script may write to Values; give it its own copy so the caller's
+	// map (shared between renders, e.g. ct check's variants) stays intact.
+	values := map[string]interface{}{}
+	if opts.Values != nil {
+		if copied, err := copyValue(opts.Values, map[uintptr]bool{}); err == nil {
+			values = copied.(map[string]interface{})
+		}
 	}
 	h.DefineValue("Values", newValuesGuard(vm, values, opts.SourceDir))
 	h.DefineValue("Release", map[string]interface{}{
