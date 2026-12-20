@@ -232,11 +232,76 @@ func TestServer_FetchErrorReported(t *testing.T) {
 	res = cl.transform(file, content)
 	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, "no retry before openProject")
 
+	// The reopen caused by the failure's own stamp touch does not retry:
+	// otherwise a download that always fails would reopen the project forever.
+	cl.open("p1")
+	touched := modTime(t, cl.stamp)
+	res = cl.transform(file, content)
+	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics, "first reopen keeps the failure")
+	assert.Equal(t, touched, modTime(t, cl.stamp), "no new stamp touch")
+	assert.Empty(t, started, "no second download")
+
+	// A later openProject (a values change, a second reopen) retries once.
 	cl.open("p1")
 	res = cl.transform(file, content)
 	require.Len(t, res.Diagnostics, 1)
-	assert.Equal(t, 99001, res.Diagnostics[0].Code, "openProject retries")
+	assert.Equal(t, 99001, res.Diagnostics[0].Code, "a later openProject retries")
 	<-started
+	waitStampAfter(t, cl.stamp, touched)
+
+	cl.open("p1")
+	touched = modTime(t, cl.stamp)
+	res = cl.transform(file, content)
+	assert.Equal(t, []mapper.Diagnostic{want}, res.Diagnostics)
+	assert.Equal(t, touched, modTime(t, cl.stamp))
+	assert.Empty(t, started)
+}
+
+func TestServer_UnresolvedDownloadDoesNotLoop(t *testing.T) {
+	c, _ := newCache(t)
+	started := make(chan struct{}, 10)
+	cl := startServer(t, mapper.Options{Cache: c, Fetch: func(*mapper.Project, string) error {
+		started <- struct{}{}
+		return nil // claims success but installs nothing
+	}})
+	cl.open("p1")
+	file := filepath.Join(newProject(t), "main.ct")
+	content := "import \"" + pkgURL + "\";\n"
+
+	before := modTime(t, cl.stamp)
+	cl.transform(file, content)
+	<-started
+	waitStampAfter(t, cl.stamp, before)
+
+	cl.open("p1")
+	touched := modTime(t, cl.stamp)
+	res := cl.transform(file, content)
+	require.Len(t, res.Diagnostics, 1)
+	assert.Equal(t, 99002, res.Diagnostics[0].Code)
+	assert.Equal(t, touched, modTime(t, cl.stamp), "no new stamp touch")
+	assert.Empty(t, started, "no second download")
+
+	cl.open("p1")
+	res = cl.transform(file, content)
+	require.Len(t, res.Diagnostics, 1)
+	assert.Equal(t, 99001, res.Diagnostics[0].Code, "a later openProject retries")
+	<-started
+}
+
+func TestServer_InvalidProjectDoesNotFetch(t *testing.T) {
+	c, _ := newCache(t)
+	started := make(chan struct{}, 10)
+	cl := startServer(t, mapper.Options{Cache: c, Fetch: func(*mapper.Project, string) error {
+		started <- struct{}{}
+		return nil
+	}})
+	dir := newProject(t)
+	writeFile(t, filepath.Join(dir, "ct.lock"), "{")
+	res := cl.transform(filepath.Join(dir, "main.ct"), "import \""+pkgURL+"\";\n")
+	require.Len(t, res.Diagnostics, 1)
+	assert.Equal(t, 99003, res.Diagnostics[0].Code, "only the project error is reported")
+	cl.open("p1")
+	assert.Empty(t, started, "no download for a project that cannot load")
 }
 
 func TestServer_DownloadedButUnresolved(t *testing.T) {

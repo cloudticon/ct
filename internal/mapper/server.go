@@ -63,6 +63,8 @@ type server struct {
 	fetches  map[fetchKey]*fetchState
 	stampAt  time.Time // mtime last given to the stamp
 	stampGen int
+	// openedGen is the stamp generation at the last openProject.
+	openedGen int
 
 	results chan fetchResult
 	done    chan struct{} // closed when Serve returns
@@ -235,10 +237,12 @@ func (s *server) transform(params TransformParams) TransformResult {
 	file := params.FileName
 	var diags []Diagnostic
 	var p *Project
+	loadFailed := false
 	dir, inProject := FindProject(file)
 	if inProject {
 		lp := s.project(dir)
 		if lp.err != nil {
+			loadFailed = true
 			diags = append(diags, Diagnostic{MessageText: fmt.Sprintf("%s: %v", dir, lp.err), Code: codeProjectInvalid})
 		} else {
 			p = lp.p
@@ -268,8 +272,12 @@ func (s *server) transform(params TransformParams) TransformResult {
 		fetchDir, resolve = p.Dir, p.Resolve
 	}
 	text, segs, missing := Rewrite(file, []byte(params.Content), resolve)
-	for _, m := range missing {
-		diags = append(diags, s.missingDiagnostic(fetchDir, p, m))
+	// A project that cannot load would not render either: its 99003
+	// diagnostic explains, and its missing packages are not downloaded.
+	if !loadFailed {
+		for _, m := range missing {
+			diags = append(diags, s.missingDiagnostic(fetchDir, p, m))
+		}
 	}
 
 	res := TransformResult{Text: prelude + text, Extension: ".ts", Diagnostics: diags}

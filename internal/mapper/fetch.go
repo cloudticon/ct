@@ -25,11 +25,14 @@ const (
 type fetchKey struct{ dir, url string }
 
 // fetchState is the progress of one download. A finished download stays
-// recorded until the next openProject, so a failure is reported, not
-// retried on every transform.
+// recorded so a failure is reported, not retried on every transform; see
+// retryFetches for when it is forgotten.
 type fetchState struct {
 	running bool
 	err     error // the failure of a finished download
+	// finishedGen is the stamp generation of the touch that announced the
+	// finished download.
+	finishedGen int
 }
 
 type fetchResult struct {
@@ -77,7 +80,8 @@ func (s *server) finishFetch(r fetchResult) {
 	}
 	st.running = false
 	st.err = r.err
-	s.touchStamp()
+	_ = s.touchStamp()
+	st.finishedGen = s.stampGen
 }
 
 // missingDiagnostic starts or joins the download of a missing package and
@@ -104,12 +108,17 @@ func (s *server) missingDiagnostic(dir string, p *Project, m Missing) Diagnostic
 	return d
 }
 
-// retryFetches forgets finished downloads, so imports that are still missing
-// download again.
+// retryFetches runs at openProject and forgets finished downloads, so
+// imports that are still missing download again. A download survives the
+// openProject that its own stamp touch caused (no openProject has seen that
+// touch yet) and is forgotten by a later one: a download that always fails
+// is retried once per reopen the user causes, not in an endless
+// touch-reopen-fail loop.
 func (s *server) retryFetches() {
 	for key, st := range s.fetches {
-		if !st.running {
+		if !st.running && st.finishedGen <= s.openedGen {
 			delete(s.fetches, key)
 		}
 	}
+	s.openedGen = s.stampGen
 }
