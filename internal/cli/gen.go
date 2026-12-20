@@ -6,12 +6,14 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cloudticon/ct/pkg/gen"
 	"github.com/spf13/cobra"
@@ -21,8 +23,21 @@ import (
 // files from: <base>/<version>/api/openapi-spec/v3/<file>. Tests replace it.
 var kubeSourceBase = "https://raw.githubusercontent.com/kubernetes/kubernetes"
 
-// genHTTPClient downloads ct gen sources; tests replace it.
-var genHTTPClient = &http.Client{Timeout: 2 * time.Minute}
+// genHTTPClient downloads ct gen sources; tests replace it. download refuses
+// redirects to anything but https whichever client is set.
+var genHTTPClient = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: httpsRedirectsOnly}
+
+// httpsRedirectsOnly is the CheckRedirect of ct gen downloads: every hop must
+// stay on https, and at most 10 hops (as net/http's default).
+func httpsRedirectsOnly(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("refused redirect to %s://%s: only https URLs are downloaded", req.URL.Scheme, req.URL.Host)
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
 
 // maxDownloadBytes is the largest source ct gen downloads.
 var maxDownloadBytes int64 = 64 << 20
@@ -107,14 +122,28 @@ func newGenKubeCmd() *cobra.Command {
 // genFile is one module ct gen writes, relative to the output directory.
 type genFile struct {
 	path  string
+	gv    string // the group-version the module holds
 	data  []byte
 	kinds int
 }
 
 func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error {
 	for _, a := range args {
-		if isURL(a) && !strings.HasPrefix(a, "https://") {
+		if hasControl(a) {
+			return usageError(cmd, fmt.Errorf("%q: control characters are not allowed in sources (their names are written into the generated header)", a))
+		}
+		if !isURL(a) {
+			continue
+		}
+		if !strings.HasPrefix(a, "https://") {
 			return usageError(cmd, fmt.Errorf("%s: only https URLs are downloaded", a))
+		}
+		u, err := url.Parse(a)
+		if err != nil {
+			return usageError(cmd, fmt.Errorf("invalid URL %q: %w", a, err))
+		}
+		if u.User != nil {
+			return usageError(cmd, fmt.Errorf("https://%s%s: a URL with user information is refused (the URL is written into the generated header); drop the credentials from the URL", u.Host, u.EscapedPath()))
 		}
 	}
 	// sources of every argument; dir[i] is the directory argument source i
@@ -175,6 +204,9 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 			}
 			m.owner[k.Kind] = src.Name
 			m.kinds = append(m.kinds, k)
+			if err := gen.CheckFactoryNames(m.kinds); err != nil {
+				return fmt.Errorf("%s: %w", src.Name, err)
+			}
 			if m.last != i {
 				m.sources = append(m.sources, src)
 				m.last = i
@@ -195,6 +227,7 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 	for key, m := range modules {
 		files = append(files, genFile{
 			path:  outputPath(key.group, key.version),
+			gv:    apiGroupVersion(key.group, key.version),
 			data:  gen.Module(m.kinds, gen.CRDHeader(m.sources), importPath, nil),
 			kinds: len(m.kinds),
 		})
@@ -203,7 +236,11 @@ func runGenCRD(cmd *cobra.Command, args []string, out, importPath string) error 
 }
 
 // readCRDSources reads one argument of ct gen crd: an https URL, a file or a
-// directory (its *.yaml and *.yml files, recursively, in sorted order).
+// directory (its *.yaml and *.yml files, recursively, in sorted order). A
+// URL is named by itself and a file argument by its base name; a file found
+// in a directory by its slash-separated path relative to the directory,
+// prefixed by the directory's base name (crds/a/crd.yaml), so names never
+// depend on where the sources lie on disk.
 func readCRDSources(arg string) (sources []gen.Source, isDir bool, err error) {
 	if isURL(arg) {
 		data, err := download(arg)
@@ -237,12 +274,24 @@ func readCRDSources(arg string) (sources []gen.Source, isDir bool, err error) {
 		return nil, true, err
 	}
 	sort.Strings(paths)
+	prefix := filepath.Base(filepath.Clean(arg))
+	if prefix == "." || prefix == ".." || prefix == string(filepath.Separator) {
+		prefix = ""
+	}
 	for _, p := range paths {
+		rel, err := filepath.Rel(arg, p)
+		if err != nil {
+			return nil, true, err
+		}
+		name := filepath.ToSlash(filepath.Join(prefix, rel))
+		if hasControl(name) {
+			return nil, true, fmt.Errorf("%q: control characters are not allowed in source names (they are written into the generated header)", name)
+		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil, true, err
 		}
-		sources = append(sources, gen.Source{Name: filepath.Base(p), Data: data})
+		sources = append(sources, gen.Source{Name: name, Data: data})
 	}
 	return sources, true, nil
 }
@@ -295,6 +344,7 @@ func runGenKube(cmd *cobra.Command, version string, groupVersions []string, out,
 		}
 		files = append(files, genFile{
 			path:  outputPath(g.group, g.version),
+			gv:    apiGroupVersion(g.group, g.version),
 			data:  gen.Module(kinds, gen.KubeHeader(version, file, data), importPath, resolve),
 			kinds: len(kinds),
 		})
@@ -344,12 +394,20 @@ func isURL(s string) bool {
 	return strings.Contains(s, "://")
 }
 
+// hasControl reports whether s holds a control character (a newline among
+// them), which would break or forge the header line it is written into.
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
 // download reads an https URL, at most maxDownloadBytes.
 func download(url string) ([]byte, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return nil, fmt.Errorf("%s: only https URLs are downloaded", url)
 	}
-	resp, err := genHTTPClient.Get(url)
+	client := *genHTTPClient
+	client.CheckRedirect = httpsRedirectsOnly
+	resp, err := client.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("download %s: %w", url, err)
 	}
@@ -368,9 +426,21 @@ func download(url string) ([]byte, error) {
 }
 
 // writeGenFiles writes every module under out, in path order, and reports
-// each on stdout. It runs only after every source was read and parsed.
+// each on stdout. It runs only after every source was read and parsed, and
+// writes nothing when two group-versions map to the same file (foo.io and
+// foo-io both give foo-io/v1.ts).
 func writeGenFiles(cmd *cobra.Command, out string, files []genFile) error {
-	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	sort.SliceStable(files, func(i, j int) bool {
+		if files[i].path != files[j].path {
+			return files[i].path < files[j].path
+		}
+		return files[i].gv < files[j].gv
+	})
+	for i := 1; i < len(files); i++ {
+		if files[i].path == files[i-1].path {
+			return fmt.Errorf("%s and %s would both be written to %s; generate them in separate runs with different -o", files[i-1].gv, files[i].gv, filepath.Join(out, files[i].path))
+		}
+	}
 	for _, f := range files {
 		path := filepath.Join(out, f.path)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
