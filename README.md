@@ -16,7 +16,7 @@ ct template my-app . -n prod    # render + validate -> YAML
 ct apply my-app . -n prod       # render + validate + server-side apply + prune
 ```
 
-**Documentation:** [cloudticon.com](https://cloudticon.com/) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md) · [RFC: GitOps delivery with Flux and Argo CD](docs/rfc/gitops-delivery.md)
+**Documentation:** [cloudticon.com](https://cloudticon.com/) · [GitOps guide](docs/gitops.md) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md) · [RFC: GitOps delivery with Flux and Argo CD](docs/rfc/gitops-delivery.md)
 
 ## Why ct
 
@@ -516,7 +516,7 @@ Plan: 1 to create, 2 to change, 1 to prune, 0 unchanged.
 
 ## GitOps: render for Flux or Argo CD — `ct render`
 
-ct can render before the cluster, in a GitOps repository, and commit plain YAML that Flux or Argo CD apply with their own prune, drift detection and health checks ([RFC](docs/rfc/gitops-delivery.md)).
+ct can render before the cluster, in a GitOps repository, and commit plain YAML that Flux or Argo CD apply with their own prune, drift detection and health checks. The [GitOps guide](docs/gitops.md) walks through the whole flow (package, `ct.lock`, `ct vendor`, Release files, Flux and Argo CD wiring, CI check, day-to-day changes); the design is in the [RFC](docs/rfc/gitops-delivery.md).
 
 ```
 deploy/            # application repository: the package

@@ -34,6 +34,7 @@ pkg/cache/           URL import cache
 pkg/lock/            ct.lock, content hash, lock/vendor/offline resolution
 pkg/release/         Release files (ct render)
 pkg/packages/        import parsing and dependency sync
+docs/                guides (gitops.md)
 docs/rfc/            direction documents
 ```
 
