@@ -105,7 +105,11 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	var mu sync.Mutex
 	requested := map[string]bool{}
 	fetched := map[string]fetchedPin{}
-	selected := map[string]string{}
+	// Without --update, start from the old lock's selections, so its pins
+	// are kept and a warm cache needs no network. If the project's imports
+	// changed and the seed is wrong, start again without it.
+	seed := oldSelections(old)
+	selected := seed
 
 	for round := 1; ; round++ {
 		pins := map[string]lock.Package{}
@@ -122,7 +126,7 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 			}
 			fp, ok := fetched[resolved]
 			if !ok {
-				pin, dir, err := pinPackage(c, resolved, ownPin(old, resolved))
+				pin, dir, err := pinPackage(c, resolved, oldPin(old, resolved))
 				if err != nil {
 					return "", err
 				}
@@ -141,6 +145,13 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 		next, err := lock.Select(urls)
 		if err != nil {
 			return nil, err
+		}
+		if round == 1 && len(seed) > 0 && len(changedModules(seed, next)) > 0 {
+			// The seed did not hold: requests made under it may come from
+			// versions the project no longer selects.
+			clear(requested)
+			seed, selected = nil, map[string]string{}
+			continue
 		}
 		moving := changedModules(selected, next)
 		if len(moving) == 0 {
@@ -162,13 +173,35 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	}
 }
 
-// ownPin returns the old lock's pin of url when it holds url's own version
-// (not a version url was unified to).
-func ownPin(old *lock.File, url string) *lock.Package {
-	if p := old.Find(url); p != nil && p.Selected == "" {
-		return p
+// oldPin returns the old lock's pin whose content is url's version: its own
+// pin, or a pin selected to that version, as a pin of url.
+func oldPin(old *lock.File, url string) *lock.Package {
+	if old == nil {
+		return nil
+	}
+	for _, p := range old.Packages {
+		if p.ResolvedURL() == url {
+			return &lock.Package{URL: url, Commit: p.Commit, Hash: p.Hash}
+		}
 	}
 	return nil
+}
+
+// oldSelections returns module → selected version of the old lock's pins.
+func oldSelections(old *lock.File) map[string]string {
+	sel := map[string]string{}
+	if old == nil {
+		return sel
+	}
+	for _, p := range old.Packages {
+		if p.Selected == "" {
+			continue
+		}
+		if ref, err := cache.ParsePackageURL(p.URL); err == nil {
+			sel[ref.Module()] = p.Selected
+		}
+	}
+	return sel
 }
 
 // changedModules returns the modules whose selected version differs between

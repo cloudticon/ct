@@ -345,3 +345,82 @@ __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8
 	require.NoError(t, err)
 	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
 }
+
+// Two packages ask for v1.33.2 and v1.34.0 of k8s; the selected v1.34.0 is
+// requested by a package, the project itself asks for neither directly.
+func movedTagProject(t *testing.T) (*fakeRemote, string) {
+	t.Helper()
+	remote := useFakeRemote(t, map[string]string{
+		"acme/a@v1.0.0":    `export { v as av } from "github.com/acme/k8s@v1.33.2";`,
+		"acme/b@v1.0.0":    `export { v as bv } from "github.com/acme/k8s@v1.34.0";`,
+		"acme/k8s@v1.33.2": `export const v = "1.33.2";`,
+		"acme/k8s@v1.34.0": `export const v = "1.34.0";`,
+	})
+	dir := writeProject(t, `import { av } from "github.com/acme/a@v1.0.0";
+import { bv } from "github.com/acme/b@v1.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8s-" + av + "-" + bv } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	return remote, dir
+}
+
+func TestLock_KeepsSelectedPinsWhenTagMoves(t *testing.T) {
+	remote, dir := movedTagProject(t)
+	first, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+
+	remote.mu.Lock()
+	remote.content["acme/k8s@v1.33.2"] = `export const v = "1.33.2-moved";`
+	remote.content["acme/k8s@v1.34.0"] = `export const v = "1.34.0-moved";`
+	before := remote.fetches
+	remote.mu.Unlock()
+
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	second, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	assert.Equal(t, string(first), string(second), "the tags moved, but the pins stay without --update")
+	assert.Equal(t, before, remote.fetches, "a warm cache needs no fetch")
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.34.0-1.34.0")
+}
+
+func TestLock_UpdatePicksUpMovedSelectedTag(t *testing.T) {
+	remote, dir := movedTagProject(t)
+	before, _ := lock.Read(dir)
+
+	remote.mu.Lock()
+	remote.content["acme/k8s@v1.34.0"] = `export const v = "1.34.0-moved";`
+	remote.mu.Unlock()
+
+	_, err := runCmd(t, "lock", dir, "--update")
+	require.NoError(t, err)
+	after, _ := lock.Read(dir)
+	oldPin := after.Find("https://github.com/acme/k8s@v1.33.2")
+	require.NotNil(t, oldPin)
+	assert.Equal(t, "v1.34.0", oldPin.Selected)
+	assert.NotEqual(t, before.Find("https://github.com/acme/k8s@v1.33.2").Commit, oldPin.Commit)
+	assert.Equal(t, after.Find("https://github.com/acme/k8s@v1.34.0").Commit, oldPin.Commit)
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.34.0-moved-1.34.0-moved")
+}
+
+func TestLock_DropsStaleSelection(t *testing.T) {
+	_, dir := movedTagProject(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(`import { av } from "github.com/acme/a@v1.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8s-" + av } });
+`), 0o644))
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, _ := lock.Read(dir)
+	assert.Len(t, f.Packages, 2)
+	p := f.Find("https://github.com/acme/k8s@v1.33.2")
+	require.NotNil(t, p)
+	assert.Empty(t, p.Selected, "nothing asks for v1.34.0 any more")
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.33.2")
+}
