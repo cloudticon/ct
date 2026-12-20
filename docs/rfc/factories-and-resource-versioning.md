@@ -19,7 +19,7 @@ ct replaced Helm on every cluster we run, but the layer above the typed primitiv
 1. **Factories are generic.** The library assumes nothing about a cluster. Anything cluster-specific is an adapter, chosen by a platform layer the user writes.
 2. **Gateway API is the default exposure.** `expose.http` renders `HTTPRoute` (`gateway.networking.k8s.io/v1`) attached to a Gateway given by the platform or values. Ingress is an adapter. Istio/Traefik adapters exist only for features outside the standard (e.g. a Traefik Middleware through an `ExtensionRef` filter).
 3. **Secrets abstraction is in the core from the start.** An app declares what it needs; a `SecretSource` adapter decides what is created. Core ships `existing()` (the Secret already exists); `externalSecrets()` is the first adapter, `infisical()` a separate package.
-4. **Built-in kinds track the three newest Kubernetes minors.** `cloudticon/k8s` holds only built-in kinds; its version mirrors the Kubernetes minor (`v1.33.x`, `v1.34.x`, `v1.35.x`), patch = generator fixes, one `release-1.3x` branch each.
+4. **Built-in kinds track the three newest Kubernetes minors.** `cloudticon/k8s` holds only built-in kinds; its version mirrors the Kubernetes minor (as of 2026-12: `v1.36.x`, `v1.37.x`, `v1.38.x`), patch = generator fixes, one `release-1.<minor>` branch each. When a new minor ships, the oldest branch stops getting releases.
 5. **Factories target the common subset.** They use only GA APIs present in every supported minor, so their output does not depend on the cluster. The cluster version matters for validation, not for imports: `kubeVersion` in the Release / `--kube-version`, read from the server on `apply`.
 6. **Custom resources are versioned by their upstream project.** One monorepo `cloudticon/crds`, a directory per project (`gateway-api/`, `cert-manager/`, `istio/`, `external-secrets/`, `prometheus-operator/`, `cloudticon/`), tags prefixed with the directory and carrying the upstream version: `gateway-api/v1.2.1`.
 7. **Monorepo packages, Go style.** `github.com/cloudticon/crds/gateway-api@v1.2.1` is the directory `gateway-api` of `cloudticon/crds` at tag `gateway-api/v1.2.1`. Adapters of the factories use the same layout (`k8s-factories/adapters/infisical@v0.3.0`).
@@ -61,7 +61,7 @@ Secrets: `secret(name, { remote, keys?, template? })`. `remote` is a logical nam
 Each is a separate implementation plan under `docs/superpowers/plans/`, in this order:
 
 1. ct: monorepo directory packages with prefixed tags; one version per package (`version-conflict`, selection in `ct lock`).
-2. ct: `ct gen crd` / `ct gen kube` in Go; tagged `cloudticon/k8s` `v1.33`–`v1.35`.
+2. ct: `ct gen crd` / `ct gen kube` in Go; tagged `cloudticon/k8s` `v1.36`–`v1.38`.
 3. `cloudticon/crds` starting with `gateway-api`; validation of custom resources in ct from generated schemas; `kubeVersion` for validation.
 4. `k8s-factories@v1` core (app kinds, config, env, secret, probe, expose via Gateway API, policy, patch).
 5. Adapters: externalSecrets, ingress, serviceMonitor, infisical; `createPlatform`.
