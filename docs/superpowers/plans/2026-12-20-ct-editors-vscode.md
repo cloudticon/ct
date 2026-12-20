@@ -27,11 +27,11 @@
 5. **Packages missing from the cache are fetched by the mapper in the background** (the user sees a "downloading" diagnostic). A failure shows the error at the import and is retried automatically.
 6. **Untrusted workspace:** `capabilities.untrustedWorkspaces.supported = "limited"`. Colors work; the extension shows one info message explaining that IntelliSense needs trust (content mappers only run in trusted workspaces).
 7. **Several ct projects in one folder** work from day one (handled by the mapper, see its Decision 4).
+8. **TypeScript 7 is opt-in in VS Code** (`js/ts.experimental.useTsgo`). When a workspace has `.ct` files and TS 7 is off, the extension offers to turn it on for the workspace (one-click prompt, "Enable TypeScript 7" / "Not now"). The spike (Task 1) confirms that the setting works at workspace level; if it only works at user level, the prompt sets it there and says so.
 
-## Open questions (must be answered before Task 2)
+## Open questions (must be answered before Task 4)
 
-1. **TypeScript 7 is opt-in in VS Code** (`js/ts.experimental.useTsgo`). Do we (a) offer to turn it on for the workspace when `.ct` files are present, (b) only explain how, or (c) keep a tsserver-plugin fallback for users on TS 5/6? Recommended: (a), if the spike shows the setting works at workspace level.
-2. **Cursor / VSCodium (Open VSX):** publish there too? This only makes sense if `TypeScriptTeam.native-preview` is available on Open VSX (not checked).
+1. **Cursor / VSCodium (Open VSX):** publish there too? This only makes sense if `TypeScriptTeam.native-preview` is available on Open VSX (not checked).
 
 ## Review Focus
 
@@ -50,7 +50,7 @@ The prototype used a hand-written LSP client. These points must be confirmed in 
 - [ ] `registerContentMappers` from a scratch extension makes VS Code send `.ct` documents with language `ct` (not switched to `typescript`) to the TS 7 server, and our grammar stays active.
 - [ ] VS Code forwards `workspace/didChangeWatchedFiles` for the mapper's stamp file (a path outside the workspace, under the OS temp dir), so background downloads refresh without a reload.
 - [ ] The content mapper permission prompt: record its exact text and when it appears.
-- [ ] Whether `js/ts.experimental.useTsgo` can be set at workspace level (answers Open question 1).
+- [ ] Whether `js/ts.experimental.useTsgo` can be set at workspace level (Decision 8).
 - [ ] The `engines.vscode` minimum required by `TypeScriptTeam.native-preview`.
 
 Record results in `docs/spike-2026-12.md` in ct-editors.
@@ -63,7 +63,7 @@ Record results in `docs/spike-2026-12.md` in ct-editors.
 **Interfaces:**
 - Produces: `findCt(setting: string | undefined): Promise<string | undefined>`; `probeCt(path: string): Promise<"ok" | "too-old" | "missing">` (runs `ct content-mapper --probe`, expects `content-mapper 1`); `buildContribution(ctPath: string, ctVersion: string): ContentMapperContribution`.
 
-- [ ] **Step 1:** Write vitest tests with the `vscode` module mocked: `buildsContribution` (exact object from Architecture), `warnsOnOldCt`, `warnsWhenCtMissing`, `doesNotRunCtWhenUntrusted`, `explainsDisabledContentMappers`, `showsEnableTs7Prompt` (behaviour per the answer to Open question 1).
+- [ ] **Step 1:** Write vitest tests with the `vscode` module mocked: `buildsContribution` (exact object from Architecture), `warnsOnOldCt`, `warnsWhenCtMissing`, `doesNotRunCtWhenUntrusted`, `explainsDisabledContentMappers`, `showsEnableTs7Prompt` (Decision 8: prompt shown once per workspace when `.ct` files exist and TS 7 is off; "Enable" writes `js/ts.experimental.useTsgo: true` at workspace scope).
 - [ ] **Step 2:** Run `npm test`, see FAIL. Implement. Run, see PASS.
 - [ ] **Step 3:** `package.json`: `contributes.languages` (`id: "ct"`, `.ct`, icon), `grammars`, `configuration` (`ct.path`), `extensionDependencies`, `capabilities.untrustedWorkspaces`. No `typescriptServerPlugins`.
 - [ ] **Step 4:** Commit `Add VS Code extension for ct on TypeScript 7`.
@@ -78,6 +78,6 @@ Record results in `docs/spike-2026-12.md` in ct-editors.
 
 ### Task 4: Release and handover
 
-- [ ] Release workflow (tag `v*`): `vsce package`, publish to Marketplace as `cloudticon.cloudticon-ct`, and to Open VSX if Open question 2 says so.
+- [ ] Release workflow (tag `v*`): `vsce package`, publish to Marketplace as `cloudticon.cloudticon-ct`, and to Open VSX if the open question says so.
 - [ ] README: requirements (VS Code, TypeScript 7.1 extension, ct ≥ the release with content-mapper, workspace trust), troubleshooting (each warning from Task 2).
 - [ ] After the first release, archive `cloudticon/ct-vscode` with a README pointer to ct-editors.
