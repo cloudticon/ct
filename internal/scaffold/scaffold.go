@@ -50,6 +50,8 @@ read in code as ` + "`Values.<key>`" + `.
   (deep-merge, left to right); one-off overrides with ` + "`--set key=value`" + `.
 - Field reference, offline: ` + "`ct explain Deployment.spec.template.spec.containers`" + `.
 - Editor types: ` + "`ct types .`" + `.
+- Typed CRDs: ` + "`ct gen crd <file|dir|https-url> -o resources`" + ` writes ` + "`resource()`" + `
+  modules to import (see docs/packages.md in the ct repository).
 - Preview: ` + "`ct diff <release> . -n <namespace> --context <context>`" + ` lists what apply
   would create, change and prune; ` + "`ct apply ... --dry-run`" + ` checks every object with
   the API server without writing.
