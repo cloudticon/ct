@@ -100,11 +100,46 @@ func TestParsePackageURL_CustomHosts(t *testing.T) {
 	assert.Equal(t, "https://git.example.com/group/team/repo.git", nested.GitURL())
 }
 
+func TestParsePackageURL_Dir(t *testing.T) {
+	ref, err := cache.ParsePackageURL("https://github.com/cloudticon/crds/gateway-api@v1.2.1")
+	require.NoError(t, err)
+	assert.Equal(t, "cloudticon", ref.Owner)
+	assert.Equal(t, "crds", ref.Repo)
+	assert.Equal(t, "gateway-api", ref.Dir)
+	assert.Equal(t, "gateway-api/v1.2.1", ref.GitRef())
+	assert.Equal(t, "github.com/cloudticon/crds/gateway-api", ref.Module())
+	assert.Equal(t, "github.com/cloudticon/crds/gateway-api@v1.2.1", ref.Display())
+	assert.Equal(t, "https://github.com/cloudticon/crds.git", ref.GitURL())
+	assert.Equal(t, filepath.Join("github.com", "cloudticon", "crds", "gateway-api@v1.2.1"), ref.CacheKey())
+
+	nested, err := cache.ParsePackageURL("https://github.com/o/r/adapters/infisical@v0.3.0")
+	require.NoError(t, err)
+	assert.Equal(t, "adapters/infisical", nested.Dir)
+	assert.Equal(t, "adapters/infisical/v0.3.0", nested.GitRef())
+}
+
+func TestPackageRef_GitRef_BranchIsNotPrefixed(t *testing.T) {
+	ref, err := cache.ParsePackageURL("https://github.com/o/r/dir@main")
+	require.NoError(t, err)
+	assert.Equal(t, "main", ref.GitRef())
+	whole, err := cache.ParsePackageURL("https://github.com/o/r@v1.0.0")
+	require.NoError(t, err)
+	assert.Equal(t, "v1.0.0", whole.GitRef())
+}
+
+func TestPackageRef_WithVersion(t *testing.T) {
+	ref, err := cache.ParsePackageURL("https://github.com/o/r/dir@v1.0.0")
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/o/r/dir@v1.2.0", ref.WithVersion("v1.2.0").URL())
+	assert.Equal(t, "v1.0.0", ref.Version, "original unchanged")
+}
+
 func TestParsePackageURL_Invalid(t *testing.T) {
 	tests := []string{
 		"github.com/owner/repo",
 		"https://github.com/owner",
-		"https://github.com/owner/repo/sub@v1",
+		"https://github.com/owner/repo/../x@v1",
+		"https://github.com/owner/repo/dir",
 		"https://custom.dev//x",
 		"http://github.com/owner/repo@v1",
 		"",
