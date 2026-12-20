@@ -39,8 +39,9 @@ func isFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// Project is a ct project as the editor sees it. Its fields do not change
-// after LoadProject, so its methods are safe for concurrent use.
+// Project is a ct project as the editor sees it. Its methods are safe for
+// concurrent use; ResourceNames is the only field set after LoadProject, by
+// the caller, before Prelude reads it.
 type Project struct {
 	Dir string
 	// ValuesFile is the base values file (engine.DetectValuesFile), "" when
@@ -48,6 +49,9 @@ type Project struct {
 	ValuesFile string
 	// EnvKeys are the keys of <Dir>/.env, sorted.
 	EnvKeys []string
+	// ResourceNames are the workload names dev.ct may refer to (CtResource);
+	// LoadProject leaves them nil because finding them renders the project.
+	ResourceNames []string
 
 	cache    *cache.Cache
 	lockFile *lock.File
@@ -144,7 +148,7 @@ func Prelude(file string, p *Project) (string, error) {
 	b.WriteString("declare const Values: CtValues;\n")
 	b.WriteString(releaseDecl)
 	if filepath.Base(file) == "dev.ct" {
-		b.WriteString(withoutReferences(dts.Dev(nil, p.EnvKeys)))
+		b.WriteString(withoutReferences(dts.Dev(p.ResourceNames, p.EnvKeys)))
 	}
 	return b.String(), nil
 }
