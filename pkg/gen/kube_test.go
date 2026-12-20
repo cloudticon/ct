@@ -61,6 +61,9 @@ func TestKubeKinds_AppsV1(t *testing.T) {
 	// IntOrString components are int-or-string
 	assert.Contains(t, out, "maxSurge: z.intOrString().optional()")
 	assert.Contains(t, out, "port: z.intOrString(),") // probe ports
+	// Quantity is oneOf string|number
+	assert.Contains(t, out, "limits: z.record(z.intOrString()).optional()")
+	assert.Contains(t, out, "divisor: z.intOrString().optional()")
 	assert.NotContains(t, out, ".default(")
 	// the kind's own metadata is dropped; the pod template keeps its own
 	assert.NotContains(t, out, "\n  metadata:")

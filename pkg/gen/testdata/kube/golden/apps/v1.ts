@@ -217,7 +217,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               }).optional(),
               resourceFieldRef: z.object({
                 containerName: z.string().optional(),
-                divisor: z.unknown().optional(),
+                divisor: z.intOrString().optional(),
                 resource: z.string(),
               }).optional(),
               secretKeyRef: z.object({
@@ -368,8 +368,8 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               name: z.string(),
               request: z.string().optional(),
             })).optional(),
-            limits: z.record(z.unknown()).optional(),
-            requests: z.record(z.unknown()).optional(),
+            limits: z.record(z.intOrString()).optional(),
+            requests: z.record(z.intOrString()).optional(),
           }).optional(),
           restartPolicy: z.string().optional(),
           restartPolicyRules: z.array(z.object({
@@ -498,7 +498,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               }).optional(),
               resourceFieldRef: z.object({
                 containerName: z.string().optional(),
-                divisor: z.unknown().optional(),
+                divisor: z.intOrString().optional(),
                 resource: z.string(),
               }).optional(),
               secretKeyRef: z.object({
@@ -649,8 +649,8 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               name: z.string(),
               request: z.string().optional(),
             })).optional(),
-            limits: z.record(z.unknown()).optional(),
-            requests: z.record(z.unknown()).optional(),
+            limits: z.record(z.intOrString()).optional(),
+            requests: z.record(z.intOrString()).optional(),
           }).optional(),
           restartPolicy: z.string().optional(),
           restartPolicyRules: z.array(z.object({
@@ -787,7 +787,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               }).optional(),
               resourceFieldRef: z.object({
                 containerName: z.string().optional(),
-                divisor: z.unknown().optional(),
+                divisor: z.intOrString().optional(),
                 resource: z.string(),
               }).optional(),
               secretKeyRef: z.object({
@@ -938,8 +938,8 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               name: z.string(),
               request: z.string().optional(),
             })).optional(),
-            limits: z.record(z.unknown()).optional(),
-            requests: z.record(z.unknown()).optional(),
+            limits: z.record(z.intOrString()).optional(),
+            requests: z.record(z.intOrString()).optional(),
           }).optional(),
           restartPolicy: z.string().optional(),
           restartPolicyRules: z.array(z.object({
@@ -1039,7 +1039,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
         os: z.object({
           name: z.string(),
         }).optional(),
-        overhead: z.record(z.unknown()).optional(),
+        overhead: z.record(z.intOrString()).optional(),
         preemptionPolicy: z.string().optional(),
         priority: z.number().optional(),
         priorityClassName: z.string().optional(),
@@ -1056,8 +1056,8 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
             name: z.string(),
             request: z.string().optional(),
           })).optional(),
-          limits: z.record(z.unknown()).optional(),
-          requests: z.record(z.unknown()).optional(),
+          limits: z.record(z.intOrString()).optional(),
+          requests: z.record(z.intOrString()).optional(),
         }).optional(),
         restartPolicy: z.string().optional(),
         runtimeClassName: z.string().optional(),
@@ -1203,7 +1203,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
               path: z.string(),
               resourceFieldRef: z.object({
                 containerName: z.string().optional(),
-                divisor: z.unknown().optional(),
+                divisor: z.intOrString().optional(),
                 resource: z.string(),
               }).optional(),
               user: z.number().optional(),
@@ -1212,7 +1212,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
           emptyDir: z.object({
             medium: z.string().optional(),
             mode: z.number().optional(),
-            sizeLimit: z.unknown().optional(),
+            sizeLimit: z.intOrString().optional(),
           }).optional(),
           ephemeral: z.object({
             volumeClaimTemplate: z.object({
@@ -1262,8 +1262,8 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
                   namespace: z.string().optional(),
                 }).optional(),
                 resources: z.object({
-                  limits: z.record(z.unknown()).optional(),
-                  requests: z.record(z.unknown()).optional(),
+                  limits: z.record(z.intOrString()).optional(),
+                  requests: z.record(z.intOrString()).optional(),
                 }).optional(),
                 selector: z.object({
                   matchExpressions: z.array(z.object({
@@ -1397,7 +1397,7 @@ export const deployment = /* @__PURE__ */ resource("apps/v1", "Deployment", {
                   path: z.string(),
                   resourceFieldRef: z.object({
                     containerName: z.string().optional(),
-                    divisor: z.unknown().optional(),
+                    divisor: z.intOrString().optional(),
                     resource: z.string(),
                   }).optional(),
                   user: z.number().optional(),

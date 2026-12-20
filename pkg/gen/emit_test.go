@@ -41,6 +41,7 @@ func compareGolden(t *testing.T, name string, got []byte) {
 func TestModule_Golden(t *testing.T) {
 	defs := map[string]string{
 		"#/components/schemas/Selector": `{"type":"object","properties":{"matchLabels":{"type":"object","additionalProperties":{"type":"string"}}}}`,
+		"#/components/schemas/Quantity": `{"oneOf":[{"type":"string"},{"type":"number"}]}`,
 		"#/components/schemas/Node":     `{"type":"object","properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/Node"}}},"required":["name"]}`,
 	}
 	resolve := func(ref string) (*Schema, bool) {
@@ -71,6 +72,19 @@ func TestModule_Golden(t *testing.T) {
 				Spec: schema(t, `{"type":"object","required":["port"],"properties":{
 					"port":{"x-kubernetes-int-or-string":true,"anyOf":[{"type":"integer"},{"type":"string"}]},
 					"maxSurge":{"type":"string","format":"int-or-string"}}}`)}}
+		}},
+		{name: "one-of", resolve: resolve, kinds: func(t *testing.T) []Kind {
+			return []Kind{{Group: "example.com", Version: "v1", Kind: "Widget", Scope: "Namespaced",
+				Spec: schema(t, `{"type":"object","required":["quantity"],"properties":{
+					"quantity":{"oneOf":[{"type":"string"},{"type":"number"}]},
+					"count":{"oneOf":[{"type":"integer"},{"type":"string"}]},
+					"wrapped":{"allOf":[{"$ref":"#/components/schemas/Quantity"}],"default":{}},
+					"limits":{"type":"object","additionalProperties":{"$ref":"#/components/schemas/Quantity"}},
+					"stringOrBool":{"oneOf":[{"type":"string"},{"type":"boolean"}]},
+					"threeWay":{"oneOf":[{"type":"string"},{"type":"number"},{"type":"boolean"}]},
+					"twoStrings":{"oneOf":[{"type":"string"},{"type":"string"}]},
+					"constrained":{"oneOf":[{"type":"string","enum":["a"]},{"type":"number"}]},
+					"refBranch":{"oneOf":[{"$ref":"#/components/schemas/Selector"},{"type":"number"}]}}}`)}}
 		}},
 		{name: "preserve-unknown", kinds: func(t *testing.T) []Kind {
 			return []Kind{{Group: "example.com", Version: "v1", Kind: "Widget", Scope: "Namespaced",
@@ -235,6 +249,9 @@ func TestSchema_AdditionalPropertiesJSON(t *testing.T) {
 	assert.True(t, s.PreserveUnknown)
 	require.Len(t, s.AllOf, 1)
 	assert.Equal(t, []any{"a", float64(1)}, s.Enum)
+	s = schema(t, `{"oneOf":[{"type":"string"},{"type":"number"}]}`)
+	require.Len(t, s.OneOf, 2)
+	assert.Equal(t, "number", s.OneOf[1].Type)
 }
 
 func keys(m map[string]*Schema) []string {

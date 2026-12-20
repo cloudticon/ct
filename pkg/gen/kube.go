@@ -83,8 +83,10 @@ func KubeKinds(data []byte, group, version string) ([]Kind, Resolver, error) {
 
 	// kind -> namespaced, from the list operations of this group-version
 	namespaced := map[string]bool{}
-	for path, item := range doc.Paths {
-		for method, raw := range item {
+	for _, path := range sortedKeys(doc.Paths) {
+		item := doc.Paths[path]
+		for _, method := range sortedKeys(item) {
+			raw := item[method]
 			if method == "parameters" || method == "servers" || strings.HasPrefix(method, "x-") {
 				continue
 			}
@@ -103,11 +105,7 @@ func KubeKinds(data []byte, group, version string) ([]Kind, Resolver, error) {
 	}
 
 	// kind -> component name, in sorted name order so the choice is stable
-	names := make([]string, 0, len(doc.Components.Schemas))
-	for name := range doc.Components.Schemas {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := sortedKeys(doc.Components.Schemas)
 	component := map[string]string{}
 	for _, name := range names {
 		if strings.HasSuffix(name, "List") {
@@ -160,6 +158,17 @@ func KubeKinds(data []byte, group, version string) ([]Kind, Resolver, error) {
 		})
 	}
 	return kinds, resolve, nil
+}
+
+// sortedKeys returns the keys of m in sorted order, so that iteration (and
+// the first error it meets) does not depend on map order.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // groupVersion writes a group-version the way apiVersion does: "v1" for the

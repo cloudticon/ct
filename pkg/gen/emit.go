@@ -103,7 +103,7 @@ func (e emitter) zod(s *Schema, path []string, depth int) string {
 	if !ok {
 		return "z.unknown()"
 	}
-	if s.IntOrString || s.Format == "int-or-string" {
+	if s.IntOrString || s.Format == "int-or-string" || stringOrNumber(s.OneOf) {
 		return "z.intOrString()"
 	}
 	if s.PreserveUnknown {
@@ -197,6 +197,9 @@ func (e emitter) expand(s *Schema, path []string) (*Schema, []string, bool) {
 		if merged.AdditionalProperties == nil {
 			merged.AdditionalProperties = part.AdditionalProperties
 		}
+		if merged.OneOf == nil {
+			merged.OneOf = part.OneOf
+		}
 		for name, p := range part.Properties {
 			if _, exists := props[name]; !exists {
 				props[name] = p
@@ -210,6 +213,30 @@ func (e emitter) expand(s *Schema, path []string) (*Schema, []string, bool) {
 		merged.Properties = props
 	}
 	return &merged, childPath, true
+}
+
+// stringOrNumber reports whether a oneOf is exactly one plain string branch
+// and one plain number or integer branch, as Kubernetes writes Quantity.
+// A branch is plain when it has a type (and maybe a format) and nothing else
+// that constrains it.
+func stringOrNumber(branches []*Schema) bool {
+	if len(branches) != 2 {
+		return false
+	}
+	str, num := 0, 0
+	for _, b := range branches {
+		if b == nil || b.Ref != "" || len(b.Enum) > 0 || len(b.Properties) > 0 || b.Items != nil ||
+			b.AdditionalProperties != nil || len(b.AllOf) > 0 || len(b.OneOf) > 0 || b.IntOrString || b.PreserveUnknown {
+			return false
+		}
+		switch b.Type {
+		case "string":
+			str++
+		case "number", "integer":
+			num++
+		}
+	}
+	return str == 1 && num == 1
 }
 
 // stringEnum returns the string values of an enum in schema order, without
