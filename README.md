@@ -307,7 +307,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`, or `error` for anything else):
 
 ```json
 {
@@ -446,6 +446,8 @@ Prune and `ct delete` treat the inventory as a hint, not as authority:
 - each object is read first and deleted only if its `ct.cloudticon.com/instance` label names the release, with a UID precondition, so an object someone re-created in the meantime, or one that belongs to another release or tool, is left in place;
 - Namespaces and CustomResourceDefinitions are never pruned or deleted without `--prune-namespaces` / `--prune-crds` (apply) or `--delete-namespaces` / `--delete-crds` (delete): deleting one deletes everything in it. Kept objects stay in the inventory, and the plan shows them as `keep`;
 - an empty render that would prune the release fails with `empty-render`; remove a release on purpose with `ct delete`.
+
+`ct apply` and `ct delete` hold a Lease (`coordination.k8s.io/v1`, `ct-release-<release>` in the inventory namespace) while they run, so two runs on one release (a laptop and CI) cannot interleave: the second fails with `release-locked` (exit code 3) and names the holder. A run that crashed blocks others for at most 2 minutes. The inventory is written with its `resourceVersion`, so a concurrent change is a conflict instead of a silent overwrite, and it records each object's UID.
 
 When the cluster rejects an object, the error names the object and points at the line in your code that registered it, like a validation error:
 

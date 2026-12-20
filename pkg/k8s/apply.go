@@ -35,13 +35,25 @@ var (
 // CRDs first). Custom resources whose CRD is part of the same release wait
 // until the API server starts serving the new kind.
 func (c *client) apply(ctx context.Context, resources []Resource, release string, opts ApplyOpts) error {
+	return c.applyCollect(ctx, resources, release, opts, nil)
+}
+
+// applyCollect is apply that records the UID of every applied object in
+// uids (when non-nil), keyed by resourceRefKey with c.Namespace as default.
+func (c *client) applyCollect(ctx context.Context, resources []Resource, release string, opts ApplyOpts, uids map[string]string) error {
 	ordered := slices.Clone(resources)
 	manifest.SortForApply(ordered)
 
 	newKinds := map[string]bool{}
 	for _, res := range ordered {
-		if err := c.applyOne(ctx, res, newKinds, release, opts); err != nil {
+		uid, err := c.applyOne(ctx, res, newKinds, release, opts)
+		if err != nil {
 			return err
+		}
+		if uids != nil && uid != "" {
+			if ref, err := resourcesToRefs([]Resource{res}); err == nil {
+				uids[resourceRefKey(ref[0], c.Namespace)] = uid
+			}
 		}
 		if groupKind, ok := crdGroupKind(res); ok {
 			newKinds[groupKind] = true
@@ -65,7 +77,7 @@ func crdGroupKind(res Resource) (string, bool) {
 	return group + "/" + kind, true
 }
 
-func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string]bool, release string, opts ApplyOpts) error {
+func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string]bool, release string, opts ApplyOpts) (string, error) {
 	obj := toUnstructured(res)
 
 	info, err := c.resolveResourceInfo(obj.GetAPIVersion(), obj.GetKind())
@@ -75,9 +87,9 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 	if err != nil {
 		var unknown *UnknownKindError
 		if errors.As(err, &unknown) {
-			return &ObjectError{Object: res, Err: err}
+			return "", &ObjectError{Object: res, Err: err}
 		}
-		return fmt.Errorf("resolving resource info for %s %s: %w", obj.GetAPIVersion(), obj.GetKind(), err)
+		return "", fmt.Errorf("resolving resource info for %s %s: %w", obj.GetAPIVersion(), obj.GetKind(), err)
 	}
 
 	var dynClient dynamic.ResourceInterface
@@ -95,23 +107,27 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 	switch {
 	case apierrors.IsNotFound(err):
 	case err != nil:
-		return &ObjectError{Object: res, Err: err}
+		return "", &ObjectError{Object: res, Err: err}
 	default:
 		if err := checkOwner(live, release, opts); err != nil {
-			return &ObjectError{Object: res, Err: err}
+			return "", &ObjectError{Object: res, Err: err}
 		}
 	}
 
 	data, err := json.Marshal(obj.Object)
 	if err != nil {
-		return fmt.Errorf("marshaling %s %q: %w", obj.GetKind(), obj.GetName(), err)
+		return "", fmt.Errorf("marshaling %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}
-	if _, err := serverSideApply(ctx, dynClient, obj.GetName(), data, release, opts, false); err != nil {
-		return &ObjectError{Object: res, Err: err}
+	applied, err := serverSideApply(ctx, dynClient, obj.GetName(), data, release, opts, false)
+	if err != nil {
+		return "", &ObjectError{Object: res, Err: err}
 	}
 
 	log.Printf("%s %s/%s", color.GreenString("applied"), obj.GetKind(), obj.GetName())
-	return nil
+	if applied == nil {
+		return "", nil
+	}
+	return string(applied.GetUID()), nil
 }
 
 // FieldManager is the server-side apply field manager of a release.

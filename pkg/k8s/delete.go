@@ -23,6 +23,8 @@ type ResourceRef struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	Namespace  string `json:"namespace,omitempty"`
+	// UID is the object's UID when ct last applied it (inventory only).
+	UID string `json:"uid,omitempty"`
 }
 
 // del deletes the objects of refs that belong to release, in a safe order

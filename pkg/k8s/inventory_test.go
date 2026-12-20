@@ -81,23 +81,17 @@ func TestSaveInventory(t *testing.T) {
 	err := saveInventory(ctx, client, "prod", "my-release", resources)
 	require.NoError(t, err)
 
+	// Read, then create: no forced server-side apply, so a concurrent writer
+	// is a conflict instead of being overwritten.
 	actions := fakeClient.Actions()
-	require.Len(t, actions, 1)
-	assert.Equal(t, "patch", actions[0].GetVerb())
-	assert.Equal(t, "configmaps", actions[0].GetResource().Resource)
-	assert.Equal(t, "prod", actions[0].GetNamespace())
-
-	patchAction := actions[0].(k8stesting.PatchAction)
-	assert.Equal(t, types.ApplyPatchType, patchAction.GetPatchType())
-
-	var patchObj map[string]interface{}
-	require.NoError(t, json.Unmarshal(patchAction.GetPatch(), &patchObj))
-
-	metadata := patchObj["metadata"].(map[string]interface{})
-	assert.Equal(t, "ct-inventory-my-release", metadata["name"])
-	labels := metadata["labels"].(map[string]interface{})
-	assert.Equal(t, "ct", labels["app.kubernetes.io/managed-by"])
-	assert.Equal(t, "my-release", labels["ct.cloudticon.com/instance"])
+	require.Len(t, actions, 2)
+	assert.Equal(t, "get", actions[0].GetVerb())
+	assert.Equal(t, "create", actions[1].GetVerb())
+	assert.Equal(t, "prod", actions[1].GetNamespace())
+	created := actions[1].(k8stesting.CreateAction).GetObject().(*corev1.ConfigMap)
+	assert.Equal(t, "ct-inventory-my-release", created.Name)
+	assert.Equal(t, "ct", created.Labels["app.kubernetes.io/managed-by"])
+	assert.Equal(t, "my-release", created.Labels["ct.cloudticon.com/instance"])
 
 	cm, err := client.CoreV1.ConfigMaps("prod").Get(ctx, "ct-inventory-my-release", metav1.GetOptions{})
 	require.NoError(t, err)

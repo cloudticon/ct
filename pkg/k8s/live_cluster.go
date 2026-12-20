@@ -67,6 +67,15 @@ func (lc *liveCluster) PlanRelease(ctx context.Context, ns, release string, reso
 
 func (lc *liveCluster) DeleteRelease(ctx context.Context, ns, release string, opts DeleteOpts) (int, error) {
 	c := lc.scopedClient(ns)
+	lockNs, err := resolveInventoryNamespace(c, ns)
+	if err != nil {
+		return 0, err
+	}
+	unlock, err := acquireLease(ctx, c, lockNs, release)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	refs, err := loadInventory(ctx, c, ns, release)
 	if err != nil {
 		return 0, fmt.Errorf("loading inventory for release %q: %w", release, err)

@@ -67,6 +67,8 @@ const (
 	// CodeFieldConflict: server-side apply refused to take fields another
 	// field manager owns.
 	CodeFieldConflict = "field-conflict"
+	// CodeReleaseLocked: another ct holds the release's Lease.
+	CodeReleaseLocked = "release-locked"
 )
 
 // Frame is a position in a .ct/.ts source file.
