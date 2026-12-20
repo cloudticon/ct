@@ -282,3 +282,15 @@ func offsetPosition(data []byte, off int) (line, col int, text string) {
 	}
 	return line, col, strings.TrimRight(string(data[start:start+end]), "\r")
 }
+
+// DetectValuesFile returns the first of values.json, values.yaml and
+// values.yml that exists in dir, or "" when there is none.
+func DetectValuesFile(dir string) string {
+	for _, name := range []string{"values.json", "values.yaml", "values.yml"} {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path
+		}
+	}
+	return ""
+}

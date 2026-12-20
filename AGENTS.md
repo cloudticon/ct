@@ -25,6 +25,7 @@ internal/output/     YAML/JSON serializer
 internal/scaffold/   `ct init` (main.ct, values.json, AGENTS.md, CLAUDE.md templates)
 pkg/engine/          esbuild transpiler + Goja runtime + values loading
 pkg/diag/            structured diagnostics (stable codes, positions, hints)
+pkg/dts/             values.d.ts / globals.d.ts / dev.d.ts generation (`ct types`)
 pkg/manifest/        pure object transforms: cleaning, namespaces, ordering, duplicates
 pkg/validate/        Kubernetes schema and admission checks
 pkg/explain/         offline field reference for built-in kinds (`ct explain`)

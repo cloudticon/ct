@@ -708,6 +708,7 @@ internal/
 pkg/
   engine/            transpiler (esbuild) + runtime (Goja) + values
   diag/              structured diagnostics
+  dts/               values.d.ts / globals.d.ts / dev.d.ts generation (ct types)
   manifest/          pure object transforms: cleaning, namespaces, ordering, duplicates
   validate/          Kubernetes schema and admission checks
   explain/           offline field reference for built-in kinds (ct explain)

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/cloudticon/ct/pkg/diag"
+	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/spf13/cobra"
 )
 
@@ -172,7 +173,7 @@ type valuesVariant struct {
 // checkVariants returns the values combinations to check: the -f files as one
 // variant, or the base alone followed by the base with each values-* file.
 func checkVariants(dir string, explicit []string) []valuesVariant {
-	base := detectValuesFile(dir)
+	base := engine.DetectValuesFile(dir)
 	display := func(files []string) []string {
 		out := []string{}
 		for _, f := range resolveValuesFiles(dir, files) {
