@@ -53,6 +53,8 @@ const (
 	// CodeCTVersionMismatch: the running ct is not the version ct.lock
 	// requires.
 	CodeCTVersionMismatch = "ct-version-mismatch"
+	// CodeInvalidRelease: a Release file does not parse or validate.
+	CodeInvalidRelease = "invalid-release"
 )
 
 // Frame is a position in a .ct/.ts source file.
