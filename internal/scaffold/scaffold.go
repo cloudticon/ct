@@ -119,10 +119,10 @@ type Options struct {
 
 // Init writes a starter project into dir: main.ct, values.json, an
 // AGENTS.md telling coding agents how to work with it, a CLAUDE.md that
-// imports it and a .gitattributes that marks .ct files as TypeScript. It refuses to touch an
-// existing main.ct or values.json unless opts.Force is set. Existing
-// AGENTS.md, CLAUDE.md and .gitattributes are never touched: they may be the repository's own. Init returns
-// the files written.
+// imports it and a .gitattributes that marks .ct files as TypeScript. It
+// refuses to touch an existing main.ct or values.json unless opts.Force is
+// set. Existing AGENTS.md, CLAUDE.md and .gitattributes are never touched:
+// they may be the repository's own. Init returns the files written.
 func Init(dir string, opts Options) ([]string, error) {
 	files := []struct {
 		name     string
