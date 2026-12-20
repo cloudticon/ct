@@ -1,3 +1,5 @@
+> **Note:** the repository was created as `cloudticon/editors`; this plan continues there as `docs/plans/2026-12-20-vscode-extension.md`.
+
 # ct-editors: VS Code extension on TypeScript 7 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Every commit: `test -z "$(gofmt -l .)"`, `go vet ./...`, `go test -race ./...`, `go build -ldflags="-s -w" -o ct ./cmd/ct` then `rm ct`.
-- The binary stays static and Node-free. Go tests need neither Node nor TypeScript; the end-to-end check against real `tsc` lives in the ct-editors repository.
+- The binary stays static and Node-free. Go tests need neither Node nor TypeScript; the end-to-end check against real `tsc` lives in `cloudticon/editors`.
 - Mapper output is deterministic: same file, same values and same cache state give byte-identical `transform` results (sorted keys, no maps iterated unsorted).
 - No new codes in `pkg/diag/diag.go`. Mapper diagnostics are protocol diagnostics (`code` integers in the 99xxx range below), not ct diagnostics.
 - Every CLI change updates `README.md`.
