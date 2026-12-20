@@ -19,7 +19,7 @@ These are the same checks as `.github/workflows/build.yml`. Unit tests use a fak
 
 ```
 cmd/ct/              CLI entry point
-internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types
+internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)
 internal/output/     YAML/JSON serializer
 internal/scaffold/   `ct init` (main.ct, values.json, AGENTS.md, CLAUDE.md templates)
@@ -31,6 +31,8 @@ pkg/explain/         offline field reference for built-in kinds (`ct explain`)
 pkg/k8s/             cluster port: apply, dry-run plan, inventory, prune, exec, port-forward, logs; k8stest/ holds the fake
 pkg/sync/            `ct dev` file sync
 pkg/cache/           URL import cache
+pkg/lock/            ct.lock, content hash, lock/vendor/offline resolution
+pkg/release/         Release files (ct render)
 pkg/packages/        import parsing and dependency sync
 docs/rfc/            direction documents
 ```

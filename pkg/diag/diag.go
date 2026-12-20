@@ -55,6 +55,9 @@ const (
 	CodeCTVersionMismatch = "ct-version-mismatch"
 	// CodeInvalidRelease: a Release file does not parse or validate.
 	CodeInvalidRelease = "invalid-release"
+	// CodeSecretData: ct render met a Secret with data or stringData; secret
+	// values must not be committed to a GitOps repository.
+	CodeSecretData = "secret-data"
 )
 
 // Frame is a position in a .ct/.ts source file.
@@ -77,6 +80,9 @@ func (f Frame) String() string {
 type Diagnostic struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Release is the Release file being rendered (ct render), when there
+	// is one; File is then relative to that release's package.
+	Release string `json:"release,omitempty"`
 	// File/Line/Column locate the problem in the user's sources: the bad
 	// line for bundle errors, the throwing line for runtime errors, or the
 	// call that registered the object for manifest errors.
@@ -145,6 +151,10 @@ func (d Diagnostic) Location() string {
 //	  hint: container fields go under spec.template.spec.containers[]
 func (d Diagnostic) String() string {
 	var b strings.Builder
+	if d.Release != "" {
+		b.WriteString(d.Release)
+		b.WriteString(": ")
+	}
 	if loc := d.Location(); loc != "" {
 		b.WriteString(loc)
 		b.WriteString(": ")
