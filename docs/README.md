@@ -1,0 +1,14 @@
+# ct documentation
+
+The [README](../README.md) is the reference: install, writing `main.ct`, values, every command and flag. These chapters go deeper.
+
+| Chapter | Read it when |
+| --- | --- |
+| [Packages, `ct.lock` and vendoring](packages.md) | you import packages and want the same result everywhere, or must render with no network |
+| [Rendering: reproducible, confined and bounded](rendering.md) | you want to know what a render may read, how long it may run, and why the output is byte-identical |
+| [`ct apply` and `ct delete`: ownership, prune and locking](apply.md) | you apply to a cluster and meet `not-owned`, `field-conflict`, `empty-render` or `release-locked` |
+| [ct with GitOps (Flux and Argo CD)](gitops.md) | you deliver through a GitOps repository |
+| [Diagnostics and exit codes](diagnostics.md) | you script ct or build a tool on its errors |
+| [Upgrading to the GitOps release](upgrading.md) | you upgrade an existing project or cluster |
+
+Direction documents: [ct as an AI-friendly Helm replacement](rfc/ai-friendly-helm-replacement.md), [GitOps delivery with Flux and Argo CD](rfc/gitops-delivery.md).
