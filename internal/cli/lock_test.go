@@ -49,7 +49,12 @@ func (f *fakeRemote) fetch(ref *cache.PackageRef, commit, dir string) (string, e
 	if commit != "" && commit != got {
 		return "", fmt.Errorf("commit %s not found", commit)
 	}
-	return got, os.WriteFile(filepath.Join(dir, "index.ts"), []byte(body), 0o644)
+	// A directory package lives under its directory in the clone.
+	pkgDir := filepath.Join(dir, filepath.FromSlash(ref.Dir))
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		return "", err
+	}
+	return got, os.WriteFile(filepath.Join(pkgDir, "index.ts"), []byte(body), 0o644)
 }
 
 // useFakeRemote points the CLI's package cache at a temp dir served by a
@@ -571,4 +576,93 @@ func TestChangedModules(t *testing.T) {
 	assert.Equal(t, []string{"a", "b", "c"}, changedModules(
 		map[string]string{"a": "v1", "c": "v1"},
 		map[string]string{"a": "v2", "b": "v1"}))
+}
+
+// A lock an older ct wrote pins each version of k8s on its own commit. With
+// --locked, the render loads two versions and says to run ct lock; ct lock
+// (without --update) then selects one version with no download, and the
+// locked render works.
+func TestLock_UpgradesOldLockWithTwoVersions(t *testing.T) {
+	remote := useFakeRemote(t, selRemote())
+	dir := writeProject(t, selMain, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+
+	// What an older ct wrote: k8s@v1.33.2 on its own commit, no selection.
+	c, err := newPackageCache()
+	require.NoError(t, err)
+	oldDir, oldCommit, err := c.Fetch("https://github.com/acme/k8s@v1.33.2")
+	require.NoError(t, err)
+	oldHash, err := lock.HashDir(oldDir)
+	require.NoError(t, err)
+	f, err := lock.Read(dir)
+	require.NoError(t, err)
+	p := f.Find("https://github.com/acme/k8s@v1.33.2")
+	p.Commit, p.Hash, p.Selected = oldCommit, oldHash, ""
+	require.NoError(t, f.Write(dir))
+	written, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	require.Contains(t, string(written), `"lockVersion": 1`)
+
+	_, err = runCmd(t, "template", "demo", dir, "--locked")
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeVersionConflict, list[0].Code)
+	assert.Contains(t, list[0].Hint, "run `ct lock`")
+
+	remote.mu.Lock()
+	before := remote.fetches
+	remote.mu.Unlock()
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	assert.Equal(t, before, remote.fetches, "every version is in the cache already")
+	f, err = lock.Read(dir)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.LockVersion)
+	assert.Equal(t, "v1.35.0", f.Find("https://github.com/acme/k8s@v1.33.2").Selected)
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
+}
+
+// A directory package (github.com/acme/crds/gw, tags gw/v1.2.1 and
+// gw/v1.3.0) asked for at v1.2.1 by a factory and at v1.3.0 by main.ct:
+// ct lock selects v1.3.0, the locked render uses it, vendor keeps one copy.
+func TestLock_DirectoryPackageSelectionTemplateVendor(t *testing.T) {
+	useFakeRemote(t, map[string]string{
+		"acme/factory@v1.0.0":    `export { gw as fgw } from "github.com/acme/crds/gw@v1.2.1";`,
+		"acme/crds/gw@gw/v1.2.1": `export const gw = "gw-1.2.1";`,
+		"acme/crds/gw@gw/v1.3.0": `export const gw = "gw-1.3.0";`,
+	})
+	dir := writeProject(t, `import { fgw } from "github.com/acme/factory@v1.0.0";
+import { gw } from "github.com/acme/crds/gw@v1.3.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fgw + "-" + gw } });
+`, map[string]string{"values.json": `{}`})
+
+	_, err := runCmd(t, "template", "demo", dir)
+	assert.Equal(t, diag.CodeVersionConflict, diagCode(t, err))
+
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, err := lock.Read(dir)
+	require.NoError(t, err)
+	old := f.Find("https://github.com/acme/crds/gw@v1.2.1")
+	require.NotNil(t, old)
+	assert.Equal(t, "v1.3.0", old.Selected)
+	assert.Equal(t, f.Find("https://github.com/acme/crds/gw@v1.3.0").Commit, old.Commit)
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: gw-1.3.0-gw-1.3.0")
+
+	_, err = runCmdV(t, "vendor", dir)
+	require.NoError(t, err)
+	vendored := filepath.Join(dir, "vendor", "github.com", "acme", "crds", "gw@v1.3.0")
+	assert.FileExists(t, filepath.Join(vendored, "index.ts"))
+	assert.NoDirExists(t, filepath.Join(dir, "vendor", "github.com", "acme", "crds", "gw@v1.2.1"))
+
+	offlineCache(t)
+	out, err = runCmd(t, "template", "demo", dir, "--locked", "--offline")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: gw-1.3.0-gw-1.3.0")
 }
