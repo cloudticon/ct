@@ -77,6 +77,12 @@ func newPlanClient(t *testing.T, pc *planCluster, inventory []ResourceRef) (*cli
 		meta := obj["metadata"].(map[string]interface{})
 		meta["resourceVersion"] = "999"
 		meta["uid"] = "u-1"
+		labels, _ := meta["labels"].(map[string]interface{})
+		if labels == nil {
+			labels = map[string]interface{}{}
+		}
+		labels[instanceLabelKey] = "web"
+		meta["labels"] = labels
 		meta["managedFields"] = []interface{}{map[string]interface{}{"manager": "ct"}}
 		obj["status"] = map[string]interface{}{}
 		if live, ok := pc.live[planKey(patch.GetResource().Resource, ns, patch.GetName())]; ok {
@@ -144,6 +150,12 @@ func liveCopy(res Resource) map[string]interface{} {
 	meta := obj["metadata"].(map[string]interface{})
 	meta["resourceVersion"] = "1"
 	meta["uid"] = "u-1"
+	labels, _ := meta["labels"].(map[string]interface{})
+	if labels == nil {
+		labels = map[string]interface{}{}
+	}
+	labels[instanceLabelKey] = "web"
+	meta["labels"] = labels
 	meta["creationTimestamp"] = "2026-10-01T00:00:00Z"
 	meta["managedFields"] = []interface{}{map[string]interface{}{"manager": "ct", "time": "old"}}
 	obj["status"] = map[string]interface{}{"replicas": 2}

@@ -31,7 +31,7 @@ func TestInjectReleaseLabels_AddsRequiredLabels(t *testing.T) {
 	assert.Equal(t, "my-release", labels["ct.cloudticon.com/instance"])
 }
 
-func TestInjectReleaseLabels_DoesNotOverrideExistingLabels(t *testing.T) {
+func TestInjectReleaseLabels_KeepsOtherLabelsButSetsInstance(t *testing.T) {
 	input := []Resource{
 		{
 			"apiVersion": "v1",
@@ -57,7 +57,7 @@ func TestInjectReleaseLabels_DoesNotOverrideExistingLabels(t *testing.T) {
 
 	assert.Equal(t, "value", labels["custom"])
 	assert.Equal(t, "helm", labels["app.kubernetes.io/managed-by"])
-	assert.Equal(t, "existing-release", labels["ct.cloudticon.com/instance"])
+	assert.Equal(t, "new-release", labels["ct.cloudticon.com/instance"], "ownership is decided by this label, so ct's value wins")
 }
 
 func TestInjectReleaseLabels_DoesNotMutateInput(t *testing.T) {

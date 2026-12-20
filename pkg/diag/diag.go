@@ -61,6 +61,12 @@ const (
 	// CodeEmptyRender: ct apply refused to prune because the render has no
 	// objects.
 	CodeEmptyRender = "empty-render"
+	// CodeNotOwned: ct apply met an existing object that belongs to no or
+	// another release and was not told to adopt it.
+	CodeNotOwned = "not-owned"
+	// CodeFieldConflict: server-side apply refused to take fields another
+	// field manager owns.
+	CodeFieldConflict = "field-conflict"
 )
 
 // Frame is a position in a .ct/.ts source file.

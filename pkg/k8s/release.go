@@ -76,7 +76,7 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 		}
 	}
 
-	if err := c.apply(ctx, resources); err != nil {
+	if err := c.apply(ctx, resources, releaseName, opts); err != nil {
 		return fmt.Errorf("applying resources: %w", err)
 	}
 
@@ -438,8 +438,8 @@ func resourceRefKey(ref ResourceRef, defaultNamespace string) string {
 
 // --- Label injection ---
 
-// InjectReleaseLabels adds ct release labels to each resource metadata.labels
-// without overwriting any existing label values.
+// InjectReleaseLabels sets the release's instance label on each resource and
+// defaults app.kubernetes.io/managed-by to ct.
 func InjectReleaseLabels(resources []Resource, releaseName string) []Resource {
 	if len(resources) == 0 {
 		return []Resource{}
@@ -462,9 +462,9 @@ func InjectReleaseLabels(resources []Resource, releaseName string) []Resource {
 		if _, exists := labels[managedByLabelKey]; !exists {
 			labels[managedByLabelKey] = managedByLabelVal
 		}
-		if _, exists := labels[instanceLabelKey]; !exists {
-			labels[instanceLabelKey] = releaseName
-		}
+		// Ownership (prune, delete, adoption) is decided by this label, so
+		// ct's value always wins over one set in the code.
+		labels[instanceLabelKey] = releaseName
 
 		metadata["labels"] = labels
 		resourceCopy["metadata"] = metadata

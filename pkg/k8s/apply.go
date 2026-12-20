@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/cloudticon/ct/pkg/manifest"
@@ -32,13 +34,13 @@ var (
 // apply server-side-applies resources in Helm install order (namespaces and
 // CRDs first). Custom resources whose CRD is part of the same release wait
 // until the API server starts serving the new kind.
-func (c *client) apply(ctx context.Context, resources []Resource) error {
+func (c *client) apply(ctx context.Context, resources []Resource, release string, opts ApplyOpts) error {
 	ordered := slices.Clone(resources)
 	manifest.SortForApply(ordered)
 
 	newKinds := map[string]bool{}
 	for _, res := range ordered {
-		if err := c.applyOne(ctx, res, newKinds); err != nil {
+		if err := c.applyOne(ctx, res, newKinds, release, opts); err != nil {
 			return err
 		}
 		if groupKind, ok := crdGroupKind(res); ok {
@@ -63,7 +65,7 @@ func crdGroupKind(res Resource) (string, bool) {
 	return group + "/" + kind, true
 }
 
-func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string]bool) error {
+func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string]bool, release string, opts ApplyOpts) error {
 	obj := toUnstructured(res)
 
 	info, err := c.resolveResourceInfo(obj.GetAPIVersion(), obj.GetKind())
@@ -89,22 +91,109 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 		dynClient = c.Dynamic.Resource(info.GVR)
 	}
 
+	live, err := dynClient.Get(ctx, obj.GetName(), metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return &ObjectError{Object: res, Err: err}
+	default:
+		if err := checkOwner(live, release, opts); err != nil {
+			return &ObjectError{Object: res, Err: err}
+		}
+	}
+
 	data, err := json.Marshal(obj.Object)
 	if err != nil {
 		return fmt.Errorf("marshaling %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}
-
-	force := true
-	_, err = dynClient.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-		FieldManager: "ct",
-		Force:        &force,
-	})
-	if err != nil {
+	if _, err := serverSideApply(ctx, dynClient, obj.GetName(), data, release, opts, false); err != nil {
 		return &ObjectError{Object: res, Err: err}
 	}
 
 	log.Printf("%s %s/%s", color.GreenString("applied"), obj.GetKind(), obj.GetName())
 	return nil
+}
+
+// FieldManager is the server-side apply field manager of a release.
+func FieldManager(release string) string {
+	return "ct-" + release
+}
+
+// legacyFieldManager is the one field manager ct versions before per-release
+// managers used for every release: its fields are ct's own.
+const legacyFieldManager = "ct"
+
+// checkOwner refuses to apply over an object the release does not own,
+// unless opts.Adopt. An object ct labelled as managed without an instance
+// (a namespace made by --create-namespace) counts as the release's.
+func checkOwner(live *unstructured.Unstructured, release string, opts ApplyOpts) error {
+	labels := live.GetLabels()
+	owner := labels[instanceLabelKey]
+	if opts.Adopt || owner == release || (owner == "" && labels[managedByLabelKey] == managedByLabelVal) {
+		return nil
+	}
+	return &NotOwnedError{Owner: owner}
+}
+
+// serverSideApply patches with the release's field manager, forcing only
+// with opts.ForceConflicts. A conflict only with the legacy "ct" manager is
+// retried with force: those fields were written by an older ct.
+func serverSideApply(ctx context.Context, dyn dynamic.ResourceInterface, name string, data []byte, release string, opts ApplyOpts, dryRun bool) (*unstructured.Unstructured, error) {
+	patch := func(force bool) (*unstructured.Unstructured, error) {
+		po := metav1.PatchOptions{FieldManager: FieldManager(release), Force: &force}
+		if dryRun {
+			po.DryRun = []string{metav1.DryRunAll}
+		}
+		return dyn.Patch(ctx, name, types.ApplyPatchType, data, po)
+	}
+	out, err := patch(opts.ForceConflicts)
+	if err == nil || opts.ForceConflicts || !apierrors.IsConflict(err) {
+		return out, err
+	}
+	conflict := fieldConflict(err)
+	if conflict == nil {
+		return nil, err
+	}
+	for _, m := range conflict.Managers {
+		if m != legacyFieldManager {
+			return nil, conflict
+		}
+	}
+	return patch(true)
+}
+
+var conflictManagerRe = regexp.MustCompile(`conflict with "([^"]+)"`)
+
+// fieldConflict reads the managers and fields of a server-side apply
+// conflict, or nil when err is another kind of conflict.
+func fieldConflict(err error) *FieldConflictError {
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) || status.ErrStatus.Details == nil {
+		return nil
+	}
+	managers := map[string]bool{}
+	var fields []string
+	for _, cause := range status.ErrStatus.Details.Causes {
+		if cause.Type != metav1.CauseTypeFieldManagerConflict {
+			continue
+		}
+		if m := conflictManagerRe.FindStringSubmatch(cause.Message); m != nil {
+			managers[m[1]] = true
+		}
+		if cause.Field != "" {
+			fields = append(fields, cause.Field)
+		}
+	}
+	if len(managers) == 0 {
+		return nil
+	}
+	out := &FieldConflictError{Fields: fields, Message: status.ErrStatus.Message}
+	for m := range managers {
+		out.Managers = append(out.Managers, m)
+	}
+	sort.Strings(out.Managers)
+	sort.Strings(out.Fields)
+	return out
 }
 
 // waitForKind polls discovery until a freshly created CRD's kind is served.

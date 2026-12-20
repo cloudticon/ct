@@ -33,6 +33,9 @@ func newDiffCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "re-download the remote source and imported packages instead of using ~/.ct/cache")
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context to use")
 	cmd.Flags().BoolVar(&opts.createNamespace, "create-namespace", false, "plan as if apply created the namespace first")
+	addOwnershipFlags(cmd, &opts)
+	cmd.Flags().BoolVar(&opts.PruneNamespaces, "prune-namespaces", false, "plan as if apply pruned Namespaces")
+	cmd.Flags().BoolVar(&opts.PruneCRDs, "prune-crds", false, "plan as if apply pruned CRDs")
 
 	return cmd
 }

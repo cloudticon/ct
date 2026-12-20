@@ -307,7 +307,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, or `error` for anything else):
 
 ```json
 {
@@ -439,7 +439,7 @@ ct delete my-app -n production   # deletes what the inventory tracks; no source 
 ct delete my-app -n production --dry-run   # list what would be deleted, change nothing
 ```
 
-`ct apply` uses server-side apply (field manager `ct`) in Helm's install order. Custom resources wait until the API server serves a CRD applied in the same run. Each release keeps an inventory in the ConfigMap `ct-inventory-<release>` (labels `app.kubernetes.io/managed-by=ct`, `ct.cloudticon.com/instance=<release>`); objects that disappear from the code are pruned on the next apply, including objects created by an apply that failed halfway.
+`ct apply` uses server-side apply with a field manager per release (`ct-<release>`), without forcing, in Helm's install order. Fields set by another tool or person are a `field-conflict` unless `--force-conflicts`; fields of the single `ct` manager older ct versions used are taken over automatically. An existing object without the release's `ct.cloudticon.com/instance` label (made by hand, by another tool or by another release) is `not-owned` unless `--adopt`. ct's instance label always wins over one set in the code. Custom resources wait until the API server serves a CRD applied in the same run. Each release keeps an inventory in the ConfigMap `ct-inventory-<release>` (labels `app.kubernetes.io/managed-by=ct`, `ct.cloudticon.com/instance=<release>`); objects that disappear from the code are pruned on the next apply, including objects created by an apply that failed halfway.
 
 Prune and `ct delete` treat the inventory as a hint, not as authority:
 
@@ -617,6 +617,8 @@ ct apply <name> <dir|repo> [flags]
       --context string        kubeconfig context to use (required when stdin is not a terminal)
       --create-namespace      create the namespace if it does not exist
       --dry-run               check every object with the API server and print what would change; write nothing
+      --adopt                 take over existing objects this release does not own
+      --force-conflicts       take over fields another field manager owns
       --prune-namespaces      prune Namespaces the release no longer renders (kept by default)
       --prune-crds            prune CRDs the release no longer renders (kept by default)
 

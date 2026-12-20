@@ -47,6 +47,7 @@ func newApplyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.noCache, "no-cache", false, "re-download the remote source and imported packages instead of using ~/.ct/cache")
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context to use (required when stdin is not a terminal)")
 	cmd.Flags().BoolVar(&opts.createNamespace, "create-namespace", false, "create namespace if it does not exist")
+	addOwnershipFlags(cmd, &opts)
 	cmd.Flags().BoolVar(&opts.PruneNamespaces, "prune-namespaces", false, "prune Namespaces the release no longer renders (kept by default: deleting one deletes everything in it)")
 	cmd.Flags().BoolVar(&opts.PruneCRDs, "prune-crds", false, "prune CustomResourceDefinitions the release no longer renders (kept by default: deleting one deletes all its objects)")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "check every object with the API server and print what would be created, changed and pruned, without writing anything")
@@ -94,6 +95,13 @@ func runApply(cmd *cobra.Command, releaseName, source string, opts applyOpts) er
 	}
 
 	return writeApplyOutput(cmd, resources, opts.outputFmt)
+}
+
+// addOwnershipFlags adds the flags that let apply take over objects and
+// fields owned by someone else.
+func addOwnershipFlags(cmd *cobra.Command, opts *applyOpts) {
+	cmd.Flags().BoolVar(&opts.Adopt, "adopt", false, "take over existing objects that this release does not own (created by hand, another tool or another release)")
+	cmd.Flags().BoolVar(&opts.ForceConflicts, "force-conflicts", false, "take over fields that another field manager owns (server-side apply force)")
 }
 
 // renderForApply renders the release the way apply sends it: validated, with
@@ -180,6 +188,23 @@ func applyError(err error, where origins) error {
 		d.Message = unknown.Error()
 		d.Hint = "install the CRD that defines this kind (or register it in main.ct; ct applies CRDs first), " +
 			"or fix a typo in apiVersion/kind; `kubectl api-resources` lists what the cluster serves"
+		return diag.List{d}
+	}
+	var notOwned *k8s.NotOwnedError
+	if errors.As(err, &notOwned) {
+		d := base
+		d.Code = diag.CodeNotOwned
+		d.Message = notOwned.Error()
+		d.Hint = "ct takes over existing objects only on request: pass --adopt if this release should own it, or rename the object"
+		return diag.List{d}
+	}
+	var conflict *k8s.FieldConflictError
+	if errors.As(err, &conflict) {
+		d := base
+		d.Code = diag.CodeFieldConflict
+		d.Message = fmt.Sprintf("fields owned by another field manager (%s): %s", strings.Join(conflict.Managers, ", "), conflict.Message)
+		d.Path = strings.Join(conflict.Fields, ", ")
+		d.Hint = "another tool or person set these fields; pass --force-conflicts to take them over, or stop setting them in the code"
 		return diag.List{d}
 	}
 	if d, ok := namespaceNotFound(err); ok {
