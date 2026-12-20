@@ -32,22 +32,29 @@ import { main } from "github.com/cloudticon/crds/gateway-api@main";           //
 
 - The form is `github.com/<owner>/<repo>/<dir...>@<version>[/<sub-path>]`. It works on `github.com`, `gitlab.com` and `bitbucket.org` only. Other hosts keep the rule above: everything before the `@` is the repository path.
 - A directory package needs a version. Without `@`, `github.com/o/r/dir` is the repository `o/r` with the sub-path `dir`.
-- The git ref is `<dir>/<version>` when the version is semver (`v1.2.1` is the tag `gateway-api/v1.2.1`, the convention of Go modules in a monorepo). Any other version, a branch or a commit, is used as written: `@main` is the branch `main`.
-- Only `<dir>` is downloaded, and it is the package root: its imports cannot leave it (`import-outside-package`). The cache entry is `host/owner/repo/<dir>@<version>`.
+- The git ref is `<dir>/<version>` when the version is semver (`v1.2.1` is the tag `gateway-api/v1.2.1`, the convention of Go modules in a monorepo). Any other version, a branch or a commit, is used as written: `@main` is the branch `main`. Semver needs the leading `v`: `@1.2.1` is not semver, so it is the ref `1.2.1` (not `gateway-api/1.2.1`), and `ct lock` cannot order `1.2.1` against `1.3.0`. Tag and import `v1.2.1`.
+- The download is a shallow clone of the whole repository at that ref, and the download limits (2 minutes, 256 MiB) apply to that clone. Only `<dir>` is installed into the cache, and it is the package root: its imports cannot leave it (`import-outside-package`). The cache entry is `host/owner/repo/<dir>@<version>`.
 - If the directory does not exist at that ref, the import fails and names the directory and the ref; nothing is left in the cache.
 
 ## One version per package
 
-A render loads one version of a package. If the project imports the same package at two versions, say `k8s@v1.33.2` through a factory package and `k8s@v1.35.0` from `main.ct`, an unlocked render fails and names each version with the files that import it:
+A render loads one version of a package. If the project imports the same package at two versions, say `k8s@v1.33.2` through a factory package and `k8s@v1.35.0` from `main.ct`, an unlocked render fails and names each version with the package that imports it (`main package` for the project's own files):
 
 ```
-Error: package github.com/cloudticon/k8s is imported at 2 versions: v1.33.2 (by github.com/cloudticon/k8s-factories@v0.4.0), v1.35.0 (by main.ct) [version-conflict]
+Error: package github.com/cloudticon/k8s is imported at 2 versions: v1.33.2 (by github.com/cloudticon/k8s-factories@v0.4.0), v1.35.0 (by main package) [version-conflict]
   hint: run `ct lock` to select one version for the whole project, or import the same version everywhere
 ```
 
 `ct lock` resolves it by selecting the **highest semver version** requested anywhere in the import graph, like Go's minimal version selection. Requests made only by a version that was deselected still count, so a selection never goes down. Every requested URL is then pinned to the commit of the selected version, so all imports resolve to one copy (the `selected` field below).
 
-A branch is never unified with a tag, and two branches are never unified: `k8s@master` next to `k8s@v1.4.0`, or `@master` next to `@main`, is a `version-conflict` from `ct lock` too. Import the same version everywhere.
+A branch is never unified with a tag, and two branches are never unified: `k8s@master` next to `k8s@v1.4.0`, or `@master` next to `@main`, is a `version-conflict` from `ct lock` too, naming who asked for each version:
+
+```
+Error: package github.com/cloudticon/k8s is imported at 2 versions that cannot be ordered: master (by github.com/cloudticon/k8s-factories@v0.4.0), v1.4.0 (by main package) [version-conflict]
+  hint: use one version of github.com/cloudticon/k8s everywhere: a branch and a tag are not compared
+```
+
+A version asked for only by a package version that `ct lock` did not select is shown as `(by a package version that was not selected: …)`. Import the same version everywhere. A version without the leading `v` (`1.2.1`) is not semver either: the hint then says that tags must start with `v`.
 
 ## `ct lock`: pin every package
 
