@@ -16,7 +16,7 @@ ct template my-app . -n prod    # render + validate -> YAML
 ct apply my-app . -n prod       # render + validate + server-side apply + prune
 ```
 
-**Documentation:** [cloudticon.com](https://cloudticon.com/) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md)
+**Documentation:** [cloudticon.com](https://cloudticon.com/) · **Direction:** [RFC: ct as an AI-friendly Helm replacement](docs/rfc/ai-friendly-helm-replacement.md) · [RFC: GitOps delivery with Flux and Argo CD](docs/rfc/gitops-delivery.md)
 
 ## Why ct
 
