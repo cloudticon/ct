@@ -1,6 +1,6 @@
 # ct with GitOps (Flux and Argo CD)
 
-This guide explains how ct fits a GitOps setup: where each file lives, what each command does, how Flux or Argo CD pick up the result, and what CI checks. The reasoning behind the design is in the [RFC](rfc/gitops-delivery.md); the flag reference is in the [README](../README.md#cli-reference).
+This guide explains how ct fits a GitOps setup: where each file lives, what each command does, how Flux or Argo CD pick up the result, and what CI checks. The reasoning behind the design is in the [RFC](rfc/gitops-delivery.md); the flag reference is in the [README](../README.md#cli-reference). Pinning and vendoring are covered in depth in [Packages, `ct.lock` and vendoring](packages.md), the render guarantees in [Rendering](rendering.md).
 
 ## How it works
 
@@ -289,7 +289,7 @@ To move a release from `ct apply` to GitOps: render it with `ct render`, compare
 | `import-outside-package` | an import leaves the package (`../`, absolute path, symlink out, unsupported file type) | move the file into the package |
 | `timeout`, `memory-limit` | the render ran too long or grew too big | look for a runaway loop in the package |
 
-Every other code (`unknown-field`, `invalid-value`, ...) is the same as for `ct template`; see [Validation and errors](../README.md#validation-and-errors).
+Every other code (`unknown-field`, `invalid-value`, ...) is the same as for `ct template`; the full list is in [Diagnostics and exit codes](diagnostics.md).
 
 ## Not there yet
 
