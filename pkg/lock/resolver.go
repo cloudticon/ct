@@ -115,7 +115,9 @@ func (r *Resolver) resolve(url string) (string, error) {
 		if r.cache == nil {
 			return "", fail(diag.CodeImport, fmt.Sprintf("package %s: no package cache", display), "set CT_CACHE_DIR")
 		}
-		dir, err := r.cache.ResolveCommit(url, pin.Commit, !r.opts.Offline)
+		// A selected pin holds its selected version's commit: fetch that
+		// version (an older tag need not reach the commit).
+		dir, err := r.cache.ResolveCommit(pin.ResolvedURL(), pin.Commit, !r.opts.Offline)
 		if err != nil {
 			hint := ""
 			if r.opts.Offline {

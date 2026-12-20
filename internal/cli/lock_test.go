@@ -20,9 +20,11 @@ import (
 
 // fakeRemote serves packages to the cache without git: every fetch of a ref
 // returns the package's current content under a commit derived from it.
+// Content is looked up by "owner/repo[/dir]@gitref" (one version), then by
+// "owner/repo" (every version).
 type fakeRemote struct {
 	mu      sync.Mutex
-	content map[string]string // "owner/repo" -> index.ts
+	content map[string]string // "owner/repo[/dir]@gitref" or "owner/repo" -> index.ts
 	fetches int
 }
 
@@ -30,7 +32,15 @@ func (f *fakeRemote) fetch(ref *cache.PackageRef, commit, dir string) (string, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetches++
-	body, ok := f.content[ref.Owner+"/"+ref.Repo]
+	repo := ref.Owner + "/" + ref.Repo
+	key := repo
+	if ref.Dir != "" {
+		key += "/" + ref.Dir
+	}
+	body, ok := f.content[key+"@"+ref.GitRef()]
+	if !ok {
+		body, ok = f.content[repo]
+	}
 	if !ok {
 		return "", fmt.Errorf("repository not found")
 	}
@@ -180,4 +190,158 @@ func TestTemplate_OfflineEmptyCache(t *testing.T) {
 	_, err := runCmd(t, "template", "demo", dir, "--offline")
 	assert.Equal(t, diag.CodeImport, diagCode(t, err))
 	assert.Zero(t, remote.fetches)
+}
+
+// A factories package built against k8s v1.33.2 and a project importing
+// k8s v1.35.0: two versions of one package.
+const (
+	selFactories = `export { v as fv } from "github.com/acme/k8s@v1.33.2";`
+	selMain      = `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.35.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8s-" + fv + "-" + v } });
+`
+)
+
+func selRemote() map[string]string {
+	return map[string]string{
+		"acme/factories@v1.0.0": selFactories,
+		"acme/k8s@v1.33.2":      `export const v = "1.33.2";`,
+		"acme/k8s@v1.35.0":      `export const v = "1.35.0";`,
+	}
+}
+
+func TestLock_SelectsHighestVersion(t *testing.T) {
+	useFakeRemote(t, selRemote())
+	dir := writeProject(t, selMain, nil)
+
+	_, err := runCmd(t, "template", "demo", dir)
+	assert.Equal(t, diag.CodeVersionConflict, diagCode(t, err), "unlocked, the render loads two versions")
+
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, err := lock.Read(dir)
+	require.NoError(t, err)
+	old := f.Find("https://github.com/acme/k8s@v1.33.2")
+	sel := f.Find("https://github.com/acme/k8s@v1.35.0")
+	require.NotNil(t, old)
+	require.NotNil(t, sel)
+	require.NotNil(t, f.Find("https://github.com/acme/factories@v1.0.0"))
+	assert.Len(t, f.Packages, 3)
+	assert.Equal(t, "v1.35.0", old.Selected)
+	assert.Empty(t, sel.Selected)
+	assert.Equal(t, sel.Commit, old.Commit)
+	assert.Equal(t, sel.Hash, old.Hash)
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
+
+	first, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	second, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	assert.Equal(t, string(first), string(second), "locking a selected project again changes nothing")
+}
+
+func TestLock_SemverNotStringOrder(t *testing.T) {
+	useFakeRemote(t, map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@v1.10.0";`,
+		"acme/k8s@v1.9.0":       `export const v = "1.9.0";`,
+		"acme/k8s@v1.10.0":      `export const v = "1.10.0";`,
+	})
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.9.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8s-" + fv + "-" + v } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, _ := lock.Read(dir)
+	assert.Equal(t, "v1.10.0", f.Find("https://github.com/acme/k8s@v1.9.0").Selected)
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.10.0-1.10.0")
+}
+
+// Selection can pull in imports of the selected version that the older one
+// did not have; lock iterates until the selection is stable.
+func TestLock_SelectionFollowsNewImports(t *testing.T) {
+	useFakeRemote(t, map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@v1.35.0";`,
+		"acme/k8s@v1.33.2":      `export const v = "1.33.2";`,
+		"acme/k8s@v1.35.0":      `export { w as v } from "github.com/acme/lib@v2.0.0";`,
+		"acme/lib@v1.0.0":       `export const w = "lib1";`,
+		"acme/lib@v2.0.0":       `export const w = "lib2";`,
+	})
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.33.2";
+import { w } from "github.com/acme/lib@v1.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fv + "-" + v + "-" + w } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, _ := lock.Read(dir)
+	assert.Equal(t, "v1.35.0", f.Find("https://github.com/acme/k8s@v1.33.2").Selected)
+	assert.Equal(t, "v2.0.0", f.Find("https://github.com/acme/lib@v1.0.0").Selected)
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: lib2-lib2-lib2")
+}
+
+func TestLock_BranchAndTagConflict(t *testing.T) {
+	useFakeRemote(t, map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@master";`,
+		"acme/k8s@master":       `export const v = "master";`,
+		"acme/k8s@v1.0.0":       `export const v = "1.0.0";`,
+	})
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fv + "-" + v } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	assert.Equal(t, diag.CodeVersionConflict, diagCode(t, err))
+	_, statErr := os.Stat(filepath.Join(dir, lock.FileName))
+	assert.True(t, os.IsNotExist(statErr), "no lock is written")
+}
+
+func TestLock_ByteIdenticalWithoutConflicts(t *testing.T) {
+	useFakeRemote(t, map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@v1.35.0";`,
+		"acme/k8s@v1.35.0":      `export const v = "1.35.0";`,
+	})
+	dir := writeProject(t, `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.35.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: fv + "-" + v } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	first, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	assert.NotContains(t, string(first), "selected")
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	second, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	assert.Equal(t, string(first), string(second))
+}
+
+// A selected pin downloads its selected version, not the requested one, when
+// the cache does not have its commit yet. The project imports the older
+// version itself, so it is resolved before the newer one.
+func TestTemplate_LockedSelectedPinsDownloadSelectedVersion(t *testing.T) {
+	remote := map[string]string{
+		"acme/factories@v1.0.0": `export { v as fv } from "github.com/acme/k8s@v1.35.0";`,
+		"acme/k8s@v1.33.2":      `export const v = "1.33.2";`,
+		"acme/k8s@v1.35.0":      `export const v = "1.35.0";`,
+	}
+	main := `import { fv } from "github.com/acme/factories@v1.0.0";
+import { v } from "github.com/acme/k8s@v1.33.2";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8s-" + fv + "-" + v } });
+`
+	useFakeRemote(t, remote)
+	dir := writeProject(t, main, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+
+	useFakeRemote(t, remote) // an empty cache
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
 }

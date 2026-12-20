@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/cloudticon/ct/pkg/cache"
@@ -22,7 +25,8 @@ func newLockCmd() *cobra.Command {
 		Use:   "lock [dir]",
 		Short: "Pin every imported package to a commit and content hash in ct.lock",
 		Long: "Bundles main.ct, resolves every package it imports (also through other packages) and writes\n" +
-			"ct.lock with the commit and content hash of each, and the version of this ct. Pins already in\n" +
+			"ct.lock with the commit and content hash of each, and the version of this ct. A package imported\n" +
+			"at several versions is pinned to the highest semver version everywhere (\"selected\"). Pins already in\n" +
 			"ct.lock are kept; --update re-resolves every version (moves branch pins like @master).",
 		Example: "ct lock\nct lock ./deploy --update",
 		Args:    usageArgs(cobra.MaximumNArgs(1)),
@@ -62,23 +66,8 @@ func runLock(cmd *cobra.Command, dir string, update bool) error {
 		return err
 	}
 
-	var mu sync.Mutex
-	pins := map[string]lock.Package{}
-	tr := engine.NewTranspiler(absDir)
-	tr.Resolve = func(url string) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if pin, ok := pins[url]; ok {
-			return c.ResolveCommit(url, pin.Commit, true)
-		}
-		pin, dir, err := pinPackage(c, url, old.Find(url))
-		if err != nil {
-			return "", err
-		}
-		pins[url] = pin
-		return dir, nil
-	}
-	if _, err := tr.Bundle(entry); err != nil {
+	pins, err := lockPins(c, entry, absDir, old)
+	if err != nil {
 		return err
 	}
 
@@ -91,6 +80,126 @@ func runLock(cmd *cobra.Command, dir string, update bool) error {
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "wrote %s with %d package(s)\n", filepath.Join(dir, lock.FileName), len(f.Packages))
 	return nil
+}
+
+// maxSelectRounds bounds how often lockPins re-bundles while the selected
+// versions keep moving (each round can only raise them).
+const maxSelectRounds = 10
+
+// fetchedPin is a package fetched (or taken from the old lock) at its own
+// version, and its directory.
+type fetchedPin struct {
+	pin lock.Package
+	dir string
+}
+
+// lockPins bundles entry and pins every package URL it imports. When one
+// package (module) is imported at several versions, every URL of it is
+// pinned to the highest one (lock.Select): the pin keeps the requested URL,
+// records the version in Selected and holds that version's commit and hash,
+// so every import of the package loads one directory. Selecting a version
+// can bring in new imports, so it bundles again until the selection is
+// stable; requested URLs accumulate across rounds, so selections only rise.
+// Every resolved URL is fetched at most once.
+func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]lock.Package, error) {
+	var mu sync.Mutex
+	requested := map[string]bool{}
+	fetched := map[string]fetchedPin{}
+	selected := map[string]string{}
+
+	for round := 1; ; round++ {
+		pins := map[string]lock.Package{}
+		tr := engine.NewTranspiler(absDir)
+		tr.Resolve = func(url string) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			requested[url] = true
+			resolved, sel := url, ""
+			if ref, err := cache.ParsePackageURL(url); err == nil {
+				if v, ok := selected[ref.Module()]; ok && v != ref.Version {
+					resolved, sel = ref.WithVersion(v).URL(), v
+				}
+			}
+			fp, ok := fetched[resolved]
+			if !ok {
+				pin, dir, err := pinPackage(c, resolved, ownPin(old, resolved))
+				if err != nil {
+					return "", err
+				}
+				fp = fetchedPin{pin: pin, dir: dir}
+				fetched[resolved] = fp
+			}
+			pins[url] = lock.Package{URL: url, Commit: fp.pin.Commit, Hash: fp.pin.Hash, Selected: sel}
+			return fp.dir, nil
+		}
+		_, bundleErr := tr.Bundle(entry)
+
+		urls := make([]string, 0, len(requested))
+		for u := range requested {
+			urls = append(urls, u)
+		}
+		next, err := lock.Select(urls)
+		if err != nil {
+			return nil, err
+		}
+		moving := changedModules(selected, next)
+		if len(moving) == 0 {
+			if bundleErr != nil {
+				return nil, bundleErr
+			}
+			return pins, nil
+		}
+		// Before the selection is stable, two versions of a package are
+		// expected; anything else is a real failure.
+		if bundleErr != nil && !onlyVersionConflicts(bundleErr) {
+			return nil, bundleErr
+		}
+		if round == maxSelectRounds {
+			return nil, fmt.Errorf("selecting package versions did not settle after %d rounds; still moving: %s",
+				maxSelectRounds, strings.Join(moving, ", "))
+		}
+		selected = next
+	}
+}
+
+// ownPin returns the old lock's pin of url when it holds url's own version
+// (not a version url was unified to).
+func ownPin(old *lock.File, url string) *lock.Package {
+	if p := old.Find(url); p != nil && p.Selected == "" {
+		return p
+	}
+	return nil
+}
+
+// changedModules returns the modules whose selected version differs between
+// a and b, sorted.
+func changedModules(a, b map[string]string) []string {
+	var out []string
+	for m, v := range b {
+		if a[m] != v {
+			out = append(out, m)
+		}
+	}
+	for m := range a {
+		if _, ok := b[m]; !ok {
+			out = append(out, m)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func onlyVersionConflicts(err error) bool {
+	var list diag.List
+	if !errors.As(err, &list) || len(list) == 0 {
+		return false
+	}
+	for _, d := range list {
+		if d.Code != diag.CodeVersionConflict {
+			return false
+		}
+	}
+	return true
 }
 
 // pinPackage returns the pin for url: the existing one (its content checked

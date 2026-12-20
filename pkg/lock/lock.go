@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 
+	"github.com/cloudticon/ct/pkg/cache"
 	"github.com/cloudticon/ct/pkg/diag"
 )
 
@@ -28,6 +29,24 @@ type Package struct {
 	Commit string `json:"commit"`
 	// Hash is HashDir of the package's files at that commit.
 	Hash string `json:"hash"`
+	// Selected is the version `ct lock` unified this URL to when the
+	// project imports its package at several versions (the highest one);
+	// Commit and Hash are then that version's. Empty when the URL's own
+	// version is used.
+	Selected string `json:"selected,omitempty"`
+}
+
+// ResolvedURL is the URL whose content the pin holds: URL with its version
+// replaced by Selected, or URL itself when Selected is empty.
+func (p Package) ResolvedURL() string {
+	if p.Selected == "" {
+		return p.URL
+	}
+	ref, err := cache.ParsePackageURL(p.URL)
+	if err != nil {
+		return p.URL
+	}
+	return ref.WithVersion(p.Selected).URL()
 }
 
 // File is the content of ct.lock.
