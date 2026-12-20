@@ -117,7 +117,7 @@ func TestVendor_NeedsLock(t *testing.T) {
 
 func TestVendor_RejectsSymlinkInPackage(t *testing.T) {
 	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
-	require.NoError(t, os.Symlink("/etc/hostname", filepath.Join(dir, "link")))
+	require.NoError(t, os.Symlink("/etc/hostname", filepath.Join(dir, "values-prod.yaml")))
 	_, err := runCmdV(t, "vendor", dir, "-o", filepath.Join(t.TempDir(), "out"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "symlink")
@@ -173,4 +173,57 @@ func TestVendor_OutputSkipsDotfiles(t *testing.T) {
 	_, err := runCmdV(t, "vendor", dir, "-o", dest)
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(dest, ".env"))
+}
+
+// A package can sit at the root of an application repository: -o copies only
+// what renders read (main.ct and its local imports, the values files, ct.lock),
+// not the application's sources.
+func TestVendor_OutputCopiesOnlyPackageFiles(t *testing.T) {
+	useFakeRemote(t, map[string]string{"acme/lib": `export const name = "x";`})
+	dir := writeProject(t, `import { name } from "github.com/acme/lib@main";
+import { suffix } from "./deploy/naming.ts";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: name + suffix } });
+`, map[string]string{
+		"values.json":            `{}`,
+		"values-prod.yaml":       "a: 1\n",
+		"deploy/naming.ts":       `export const suffix = "-cm";`,
+		"deploy/unused.ts":       `export const nope = 1;`,
+		"src/index.ts":           `console.log("app")`,
+		"package.json":           `{"name":"app"}`,
+		"node_modules/x/i.js":    `module.exports = 1`,
+		"Dockerfile":             "FROM scratch\n",
+		"README.md":              "# app\n",
+		"vendor/github.com/x.go": "package x\n",
+	})
+	_, err := runCmdV(t, "lock", dir)
+	require.NoError(t, err)
+
+	dest := filepath.Join(t.TempDir(), "out")
+	_, err = runCmdV(t, "vendor", dir, "-o", dest)
+	require.NoError(t, err)
+
+	var got []string
+	require.NoError(t, filepath.WalkDir(dest, func(p string, d os.DirEntry, err error) error {
+		require.NoError(t, err)
+		if !d.IsDir() {
+			rel, _ := filepath.Rel(dest, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return nil
+	}))
+	assert.Equal(t, []string{
+		lock.VendoredMarker,
+		lock.FileName,
+		"deploy/naming.ts",
+		"main.ct",
+		"values-prod.yaml",
+		"values.json",
+		"vendor/" + lock.VendorMarker,
+		"vendor/github.com/acme/lib@main/index.ts",
+	}, got)
+
+	offlineCache(t)
+	out, err := runCmd(t, "template", "demo", dest, "--locked", "--offline", "-f", "values-prod.yaml")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: x-cm")
 }
