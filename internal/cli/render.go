@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -104,10 +106,16 @@ func runRender(cmd *cobra.Command, input string, opts renderOpts) error {
 			}
 			dir = filepath.Join(opts.out, sub, r.Metadata.Name)
 		}
-		if other, dup := targets[dir]; dup {
-			return diag.List{{Code: diag.CodeInvalidRelease, File: r.File,
-				Message: fmt.Sprintf("renders to %s, like %s", dir, other),
-				Hint:    "releases in the same directory need different names"}}
+		for other, otherFile := range targets {
+			if other == dir || within(other, dir) || within(dir, other) {
+				how := "inside the output of"
+				if other == dir {
+					how = "to the same directory as"
+				}
+				return diag.List{{Code: diag.CodeInvalidRelease, File: r.File,
+					Message: fmt.Sprintf("renders to %s, %s %s (%s)", dir, how, otherFile, other),
+					Hint:    "releases in the same directory need different names, and a release directory cannot sit inside another release's output"}}
+			}
 		}
 		targets[dir] = r.File
 		files, err := renderRelease(r, opts)
@@ -171,7 +179,9 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 		return nil, err
 	}
 
+	var inputs []string
 	resources, where, err := renderWithOrigins(pkgDir, templateOpts{
+		inputs:      &inputs,
 		namespace:   r.Metadata.Namespace,
 		valuesFiles: r.ValuesFiles(),
 		releaseName: r.Metadata.Name,
@@ -187,7 +197,7 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 			return nil, err
 		}
 	}
-	hash, err := lock.HashDir(pkgDir)
+	hash, err := inputsHash(pkgDir, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +235,54 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 	}
 	files["kustomization.yaml"] = kustomization(names)
 	return files, nil
+}
+
+// inputsHash hashes what a render read (sources, imported packages, values
+// files), named by their path relative to the package, or by their package
+// address for cached packages. Files the render does not read (its own
+// output, release files, editor junk) do not move it.
+func inputsHash(pkgDir string, inputs []string) (string, error) {
+	absPkg, err := filepath.Abs(pkgDir)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(absPkg); err == nil {
+		absPkg = real
+	}
+	type entry struct{ name, sum string }
+	var entries []entry
+	seen := map[string]bool{}
+	for _, in := range inputs {
+		abs, err := filepath.Abs(in)
+		if err != nil {
+			return "", err
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+		name := engine.DisplayPath(abs, absPkg)
+		if filepath.IsAbs(name) {
+			if rel, err := filepath.Rel(absPkg, abs); err == nil {
+				name = filepath.ToSlash(rel)
+			}
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(data)
+		entries = append(entries, entry{name, hex.EncodeToString(sum[:])})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	h := sha256.New()
+	for _, e := range entries {
+		fmt.Fprintf(h, "%s\x00%s\n", e.name, e.sum)
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // checkSecretData rejects Secrets that carry values.

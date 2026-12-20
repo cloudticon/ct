@@ -34,6 +34,9 @@ type templateOpts struct {
 	// sourceRoot is the repository directory of a remote source rendered
 	// from a sub-path: its imports may reach the whole repository.
 	sourceRoot string
+	// inputs, when set, receives the files the render read: every bundled
+	// source (packages included) and every values file.
+	inputs *[]string
 }
 
 func newTemplateCmd() *cobra.Command {
@@ -129,6 +132,9 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 	}
 	tr := engine.NewTranspiler(absDir)
 	tr.RefreshPackages = opts.noCache
+	if c, err := newPackageCache(); err == nil {
+		tr.Cache = c
+	}
 	if opts.sourceURL != "" {
 		tr.MarkFresh(opts.sourceURL) // resolveSourceDir already re-downloaded it
 	}
@@ -164,6 +170,9 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 	}
 	if err := checkUnusedPins(resolver, opts); err != nil {
 		return nil, nil, err
+	}
+	if opts.inputs != nil {
+		*opts.inputs = append(tr.Inputs(), valuesFiles...)
 	}
 
 	result, err := engine.Render(engine.ExecuteOpts{

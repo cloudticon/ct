@@ -41,6 +41,8 @@ type Transpiler struct {
 	// the project and every package resolved so far. Files may import only
 	// within their own root.
 	roots map[string]bool
+	// inputs are the real paths of the files the last Bundle loaded.
+	inputs map[string]bool
 }
 
 // MarkFresh records that a package URL was already re-downloaded in this run

@@ -139,13 +139,16 @@ func Load(path string) ([]Release, error) {
 			rels = append(rels, found...)
 		}
 	}
+	// The same name and namespace may appear once per directory: separate
+	// directories are separate clusters (rendered/<cluster>/<release>).
 	seen := map[string]string{}
 	for _, r := range rels {
 		key := r.Metadata.Namespace + "/" + r.Metadata.Name
-		if first, dup := seen[key]; dup {
-			return nil, invalid(r.File, fmt.Sprintf("release %s is defined twice (also in %s)", key, first))
+		dirKey := filepath.Dir(r.File) + "\x00" + key
+		if first, dup := seen[dirKey]; dup {
+			return nil, invalid(r.File, fmt.Sprintf("release %s is defined twice in one directory (also in %s)", key, first))
 		}
-		seen[key] = r.File
+		seen[dirKey] = r.File
 	}
 	return rels, nil
 }
@@ -164,6 +167,11 @@ func loadFile(path string, strict bool) ([]Release, error) {
 			break
 		}
 		if err != nil {
+			if !strict {
+				// Not a Release file (a Helm template, a kustomize patch):
+				// only Release files are this command's business.
+				return nil, nil
+			}
 			return nil, invalid(path, "cannot parse YAML: "+err.Error())
 		}
 		if node.Kind == 0 || (len(node.Content) == 1 && node.Content[0].Tag == "!!null") {

@@ -90,6 +90,7 @@ func TestVendor_DropsDependencyNoLongerLocked(t *testing.T) {
 	stale := filepath.Join(dir, "vendor", "github.com", "old", "gone@v1")
 	require.NoError(t, os.MkdirAll(stale, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(stale, "index.ts"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "vendor", lock.VendorMarker), nil, 0o644))
 
 	_, err := runCmdV(t, "vendor", dir)
 	require.NoError(t, err)
@@ -103,7 +104,7 @@ func TestVendor_RefusesForeignDestination(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dest, "precious.txt"), []byte("keep"), 0o644))
 	_, err := runCmdV(t, "vendor", dir, "-o", dest)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "ct.lock")
+	assert.Contains(t, err.Error(), "not written by ct vendor")
 	assert.FileExists(t, filepath.Join(dest, "precious.txt"))
 }
 
@@ -120,4 +121,56 @@ func TestVendor_RejectsSymlinkInPackage(t *testing.T) {
 	_, err := runCmdV(t, "vendor", dir, "-o", filepath.Join(t.TempDir(), "out"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "symlink")
+}
+
+func TestVendor_RefusesOutputThatContainsThePackage(t *testing.T) {
+	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
+	root := filepath.Dir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "IMPORTANT.txt"), []byte("keep"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, lock.FileName), []byte("{}"), 0o644))
+
+	_, err := runCmdV(t, "vendor", dir, "-o", root)
+	require.Error(t, err)
+	assert.FileExists(t, filepath.Join(root, "IMPORTANT.txt"))
+	assert.FileExists(t, filepath.Join(dir, "main.ct"))
+
+	_, err = runCmdV(t, "vendor", dir, "-o", filepath.Join(dir, "sub"))
+	require.Error(t, err, "an output inside the package is refused too")
+}
+
+func TestVendor_RefusesAProjectThatHasOnlyALock(t *testing.T) {
+	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
+	other := writeProject(t, lockedMain, map[string]string{lock.FileName: "{}", "precious.txt": "keep"})
+	_, err := runCmdV(t, "vendor", dir, "-o", other)
+	require.Error(t, err)
+	assert.FileExists(t, filepath.Join(other, "precious.txt"))
+}
+
+func TestVendor_InPlaceRefusesForeignVendorDir(t *testing.T) {
+	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
+	gomod := filepath.Join(dir, "vendor", "modules.txt")
+	require.NoError(t, os.MkdirAll(filepath.Dir(gomod), 0o755))
+	require.NoError(t, os.WriteFile(gomod, []byte("# go modules"), 0o644))
+
+	_, err := runCmdV(t, "vendor", dir)
+	require.Error(t, err)
+	assert.FileExists(t, gomod)
+}
+
+func TestTemplate_ForeignVendorDirIsNotVendoredMode(t *testing.T) {
+	remote := useFakeRemote(t, map[string]string{"acme/lib": `export const name = "from-remote";`})
+	dir := writeProject(t, lockedMain, map[string]string{"vendor/modules.txt": "# go modules"})
+	out, err := runCmd(t, "template", "demo", dir)
+	require.NoError(t, err)
+	assert.Contains(t, out, "from-remote")
+	assert.NotZero(t, remote.fetches)
+}
+
+func TestVendor_OutputSkipsDotfiles(t *testing.T) {
+	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("SECRET=1"), 0o644))
+	dest := filepath.Join(t.TempDir(), "out")
+	_, err := runCmdV(t, "vendor", dir, "-o", dest)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(dest, ".env"))
 }

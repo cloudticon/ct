@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/cloudticon/ct/pkg/diag"
@@ -29,6 +30,28 @@ func (t *Transpiler) resetRoots() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.roots = map[string]bool{}
+	t.inputs = map[string]bool{}
+}
+
+// Inputs returns the real paths of every file the last Bundle read, sorted.
+func (t *Transpiler) Inputs() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, 0, len(t.inputs))
+	for p := range t.inputs {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (t *Transpiler) recordInput(p string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.inputs == nil {
+		t.inputs = map[string]bool{}
+	}
+	t.inputs[p] = true
 }
 
 func (t *Transpiler) addRoot(dir string) {
@@ -139,6 +162,7 @@ func (t *Transpiler) confinePlugin() api.Plugin {
 					if info, err := os.Lstat(real); err != nil || !info.Mode().IsRegular() {
 						return fail(fmt.Sprintf("%q is not a regular file", name))
 					}
+					t.recordInput(real)
 					return api.OnLoadResult{}, nil
 				})
 		},

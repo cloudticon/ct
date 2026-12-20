@@ -179,7 +179,15 @@ func (c *Cache) Resolve(rawURL string) (string, error) {
 		return pkgDir, nil
 	}
 
-	if err := download(ref, pkgDir); err != nil {
+	if c.Fetcher != nil {
+		err = c.install(ref, func(tmp string) (string, error) {
+			_, err := c.Fetcher(ref, "", tmp)
+			return pkgDir, err
+		})
+	} else {
+		err = download(ref, pkgDir)
+	}
+	if err != nil {
 		return "", fmt.Errorf("cannot download package %s: %w", ref.Display(), err)
 	}
 

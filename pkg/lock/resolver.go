@@ -15,6 +15,21 @@ import (
 // package.
 const VendorDir = "vendor"
 
+// VendorMarker is the file `ct vendor` writes into vendor/: only a vendor
+// directory holding it switches a project to vendored resolution, and only
+// such a directory is replaced by `ct vendor` (a Go vendor/ is left alone).
+const VendorMarker = ".ct-vendor"
+
+// VendoredMarker is the file `ct vendor -o` writes at the root of its
+// output, marking the directory as one ct may replace.
+const VendoredMarker = ".ct-vendored"
+
+// IsVendorDir reports whether dir is a vendor directory ct wrote.
+func IsVendorDir(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, VendorMarker))
+	return err == nil && !info.IsDir()
+}
+
 // Options select how strictly imports must follow ct.lock.
 type Options struct {
 	// Locked: every import must be pinned in ct.lock (and, checked by the
@@ -57,8 +72,7 @@ func (r *Resolver) Vendored() bool {
 	if r.opts.IgnoreVendor {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(r.projectDir, VendorDir))
-	return err == nil && info.IsDir()
+	return IsVendorDir(filepath.Join(r.projectDir, VendorDir))
 }
 
 // Resolve returns the directory of the package at url. Errors are diag.List.

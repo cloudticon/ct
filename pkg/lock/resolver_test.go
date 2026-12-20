@@ -79,6 +79,7 @@ func TestResolver_VendoredPackage(t *testing.T) {
 	fl.calls = 0
 	project := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(project, "vendor"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "vendor", lock.VendorMarker), nil, 0o644))
 
 	_, err := lock.NewResolver(project, c, f, lock.Options{}).Resolve(pkgURL)
 	assert.Equal(t, diag.CodeLockMismatch, codeOf(t, err))

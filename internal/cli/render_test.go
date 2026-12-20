@@ -234,3 +234,56 @@ func TestRender_ChecksLockVersionWithoutLocked(t *testing.T) {
 	require.ErrorAs(t, err, &list)
 	assert.Equal(t, diag.CodeCTVersionMismatch, list[0].Code)
 }
+
+func TestRender_PackageHashIgnoresOutputAndUnreadFiles(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"main.ct":           renderPkgMain,
+		"values.json":       `{"replicas": 1}`,
+		"releases/app.yaml": "apiVersion: ct.cloudticon.com/v1alpha1\nkind: Release\nmetadata: {name: app}\nspec: {package: ..}\n",
+	} {
+		p := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	}
+	out := filepath.Join(root, "rendered")
+	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", out))
+	first := tree(t, out)
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".DS_Store"), []byte("junk"), 0o644))
+	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", out))
+	assert.Equal(t, first, tree(t, out), "the package hash covers what the render reads, not the output or junk")
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "values.json"), []byte(`{"replicas": 2}`), 0o644))
+	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", out))
+	assert.NotEqual(t, first["app/v1-Service-app.yaml"], tree(t, out)["app/v1-Service-app.yaml"], "a values change moves the hash")
+}
+
+func TestRender_SameReleaseInTwoClusters(t *testing.T) {
+	root := gitopsRepo(t, map[string]string{
+		"krs/pagi.yaml":     releaseYAML("pagi", "pagi", ""),
+		"hetzner/pagi.yaml": releaseYAML("pagi", "pagi", ""),
+	})
+	out := filepath.Join(root, "rendered")
+	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", out))
+	assert.DirExists(t, filepath.Join(out, "krs", "pagi"))
+	assert.DirExists(t, filepath.Join(out, "hetzner", "pagi"))
+}
+
+func TestRender_RefusesNestedTargets(t *testing.T) {
+	root := gitopsRepo(t, map[string]string{
+		"krs/z.yaml":      releaseYAML("pagi", "pagi", ""),
+		"krs/pagi/x.yaml": strings.Replace(releaseYAML("y", "y", ""), "../../vendor", "../../../vendor", 1),
+	})
+	err := runRenderCmd(t, filepath.Join(root, "releases"), "-o", filepath.Join(root, "rendered"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "inside")
+	assert.NoDirExists(t, filepath.Join(root, "rendered"))
+}
+
+func TestRender_SkipsUnparseableYAMLInDirectories(t *testing.T) {
+	root := gitopsRepo(t, map[string]string{
+		"krs/pagi.yaml":              releaseYAML("pagi", "pagi", ""),
+		"charts/x/templates/cm.yaml": "{{- if .Values.enabled }}\nkind: ConfigMap\n{{- end }}\n",
+	})
+	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", filepath.Join(root, "rendered")))
+}
