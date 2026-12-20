@@ -212,23 +212,23 @@ The sub-path must stay inside the repository: `..` in it fails with `import-outs
 
 ## Generating typed resources
 
-`ct gen` writes TypeScript modules of typed `resource()` factories, one file per group/version: `<out>/<group with dots as dashes>/<version>.ts` (`core` for the core group). Existing files with the same path are replaced, others are kept. Files are written only after every source was read and parsed, so a failed run leaves `-o` untouched.
+`ct gen` writes TypeScript modules of typed `resource()` factories, one file per group/version: `<out>/<group with dots as dashes>/<version>.ts` (`core` for the core group). Existing files with the same path are replaced, others are kept. Files are written only after every source was read and parsed, so a run that fails while reading or parsing sources leaves `-o` untouched.
 
-`cloudticon/k8s` holds the built-in kinds and is versioned like Kubernetes: one `release-1.<minor>` branch and one `v1.<minor>.0` tag per supported minor (`v1.36.0`, `v1.37.0`, `v1.38.0`), each regenerated with `ct gen kube`. Import the one that matches your clusters. To regenerate the built-in kinds for a minor:
+`cloudticon/k8s` holds the built-in kinds and is versioned like Kubernetes: one `release-1.<minor>` branch and one `v1.<minor>.0` tag per supported minor, each regenerated with `ct gen kube` (1.36 to 1.38 are being prepared; the tags are not published yet). Import the one that matches your clusters. To regenerate the built-in kinds for a minor:
 
 ```bash
 ct gen kube v1.37.4 -o resources
 ```
 
-It downloads the OpenAPI v3 files of that release from `raw.githubusercontent.com` (https only, 2 minutes and 64 MiB per file) for `v1`, `apps/v1`, `batch/v1`, `autoscaling/v2`, `networking.k8s.io/v1`, `policy/v1`, `rbac.authorization.k8s.io/v1` and `storage.k8s.io/v1`; `--group-versions` picks others. `--source <dir>` reads the same file names (`api__v1_openapi.json`, `apis__<group>__<version>_openapi.json`) from a directory instead of downloading. The kinds are the ones with a `list` operation.
+It downloads the OpenAPI v3 files of that release from `raw.githubusercontent.com` (https only, 2 minutes and 64 MiB per file) for `v1`, `apps/v1`, `batch/v1`, `autoscaling/v2`, `networking.k8s.io/v1`, `policy/v1`, `rbac.authorization.k8s.io/v1` and `storage.k8s.io/v1`; `--group-versions` picks others (`v1` is the core group). `<version>` must look like `v1.<minor>.<patch>`; anything else is a usage error (exit 2). `-o` (default `resources`) and `--import` (default `../../`) are the same as in `ct gen crd`. `--source <dir>` reads the same file names (`api__v1_openapi.json`, `apis__<group>__<version>_openapi.json`) from a directory instead of downloading. The kinds are the ones with a `list` operation.
 
 To type a CRD, point `ct gen crd` at files, directories (read recursively for `*.yaml` and `*.yml` in sorted order) or https URLs:
 
 ```bash
-ct gen crd https://example.com/crd.yaml -o resources --import github.com/cloudticon/k8s@v1.37.0
+ct gen crd https://example.com/crd.yaml -o resources --import github.com/cloudticon/k8s@<tag>
 ```
 
-Then import the generated module from `main.ct`. `--import` is the module the generated files take `resource` and `z` from (default `../../`, which suits `resources/<group>/<version>.ts` inside `cloudticon/k8s`); use a pinned `cloudticon/k8s` import elsewhere. It must be a release that has `z.intOrString()` and `z.unknown()` (`v1.36.0` or later).
+Then import the generated module from `main.ct`. `--import` is the module the generated files take `resource` and `z` from (default `../../`, which suits `resources/<group>/<version>.ts` inside `cloudticon/k8s`); use a pinned `cloudticon/k8s` import elsewhere. It must be a `cloudticon/k8s` version that has `z.intOrString()` and `z.unknown()`.
 
 - A file with several documents may mix CRDs with other kinds: the others are ignored. An explicit file or URL without a CRD is an error. A directory skips such files, but must hold at least one CRD.
 - Each served version with an `openAPIV3Schema` gets a kind; versions without one are skipped. The group must be a DNS subdomain (or empty/`core`) and the version a DNS label.
