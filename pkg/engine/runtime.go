@@ -199,6 +199,7 @@ func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) *[][]diag.Frame {
 		"name":      opts.ReleaseName,
 		"namespace": opts.Namespace,
 	})
+	defineHashedName(h)
 	return trackRegistrations(vm, opts.SourceDir)
 }
 
