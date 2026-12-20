@@ -7,7 +7,6 @@ import (
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -128,8 +127,9 @@ func TestDeleteRelease_OnlyOwnedAndKeepsNamespaces(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, deleted)
 	assert.Equal(t, map[string]string{"ours": "uid-ours"}, deletions(dyn))
-	_, err = c.CoreV1.ConfigMaps("test-ns").Get(context.Background(), inventoryConfigMapName("rel"), metav1.GetOptions{})
-	assert.Error(t, err, "the inventory is removed")
+	refs, err := loadInventory(context.Background(), c, "test-ns", "rel")
+	require.NoError(t, err)
+	assert.Equal(t, []ResourceRef{{APIVersion: "v1", Kind: "Namespace", Name: "team"}}, refs, "the kept namespace stays in the inventory")
 }
 
 func TestDeleteRelease_NamespacesWithOptIn(t *testing.T) {

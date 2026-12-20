@@ -156,6 +156,12 @@ func liveCopy(res Resource) map[string]interface{} {
 	}
 	labels[instanceLabelKey] = "web"
 	meta["labels"] = labels
+	ann, _ := meta["annotations"].(map[string]interface{})
+	if ann == nil {
+		ann = map[string]interface{}{}
+	}
+	ann[releaseNamespaceAnnotation] = "prod"
+	meta["annotations"] = ann
 	meta["creationTimestamp"] = "2026-10-01T00:00:00Z"
 	meta["managedFields"] = []interface{}{map[string]interface{}{"manager": "ct", "time": "old"}}
 	obj["status"] = map[string]interface{}{"replicas": 2}

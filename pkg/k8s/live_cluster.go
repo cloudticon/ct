@@ -88,9 +88,22 @@ func (lc *liveCluster) DeleteRelease(ctx context.Context, ns, release string, op
 		}
 		log.Printf("kept %s/%s (pass %s to delete it)", ref.Kind, ref.Name, flag)
 	}
-	deleted, err := c.del(ctx, remove, release)
+	deleted, err := c.del(ctx, remove, release, lockNs)
 	if err != nil {
 		return deleted, fmt.Errorf("deleting release resources: %w", err)
+	}
+	if len(keep) > 0 {
+		// Keep tracking what was kept, so a later delete with the flag can
+		// still remove it.
+		inv, err := loadInventoryState(ctx, c, ns, release)
+		if err != nil {
+			return deleted, fmt.Errorf("loading inventory for release %q: %w", release, err)
+		}
+		inv.Refs = keep
+		if err := saveInventoryState(ctx, c, ns, release, inv); err != nil {
+			return deleted, fmt.Errorf("saving inventory: %w", err)
+		}
+		return deleted, nil
 	}
 	if err := deleteInventory(ctx, c, ns, release); err != nil {
 		return deleted, fmt.Errorf("deleting release inventory: %w", err)
@@ -111,7 +124,7 @@ func (lc *liveCluster) PlanDelete(ctx context.Context, ns, release string, opts 
 	remove, _ := splitPrunable(refs, opts.DeleteNamespaces, opts.DeleteCRDs)
 	var owned []ResourceRef
 	for _, ref := range remove {
-		live, err := c.ownedLive(ctx, ref, release)
+		live, err := c.ownedLive(ctx, ref, release, target)
 		if err != nil {
 			return nil, "", err
 		}

@@ -88,6 +88,9 @@ func (c *client) planRelease(ctx context.Context, namespace, releaseName string,
 	if err != nil {
 		return nil, fmt.Errorf("building resource refs: %w", err)
 	}
+	if invNs, err := resolveInventoryNamespace(c, namespace); err == nil {
+		opts.releaseNamespace = invNs
+	}
 	defaultNs := namespace
 	if defaultNs == "" {
 		defaultNs = c.Namespace
@@ -131,7 +134,7 @@ func (c *client) planRelease(ctx context.Context, namespace, releaseName string,
 	prune, _ := splitPrunable(orphans, opts.PruneNamespaces, opts.PruneCRDs)
 	pruned := map[string]bool{}
 	for _, ref := range prune {
-		owned, err := c.ownedLive(ctx, ref, releaseName)
+		owned, err := c.ownedLive(ctx, ref, releaseName, opts.releaseNamespace)
 		if err != nil {
 			return nil, err
 		}
@@ -207,7 +210,7 @@ func (c *client) planOne(ctx context.Context, res Resource, newKinds, newNamespa
 		}
 	}
 
-	data, err := json.Marshal(obj.Object)
+	data, err := json.Marshal(withReleaseNamespace(obj, opts.releaseNamespace).Object)
 	if err != nil {
 		return planned, fmt.Errorf("marshaling %s %q: %w", obj.GetKind(), obj.GetName(), err)
 	}

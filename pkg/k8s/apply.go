@@ -106,6 +106,7 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 	live, err := dynClient.Get(ctx, obj.GetName(), metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
+		live = nil
 	case err != nil:
 		return "", &ObjectError{Object: res, Err: err}
 	default:
@@ -113,6 +114,7 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 			return "", &ObjectError{Object: res, Err: err}
 		}
 	}
+	obj = withReleaseNamespace(obj, opts.releaseNamespace)
 
 	data, err := json.Marshal(obj.Object)
 	if err != nil {
@@ -121,6 +123,10 @@ func (c *client) applyOne(ctx context.Context, res Resource, newKinds map[string
 	applied, err := serverSideApply(ctx, dynClient, obj.GetName(), data, release, opts, false)
 	if err != nil {
 		return "", &ObjectError{Object: res, Err: err}
+	}
+
+	if live != nil && hasLegacyApplyManager(live) {
+		releaseLegacyFields(ctx, dynClient, obj)
 	}
 
 	log.Printf("%s %s/%s", color.GreenString("applied"), obj.GetKind(), obj.GetName())
@@ -145,10 +151,70 @@ const legacyFieldManager = "ct"
 func checkOwner(live *unstructured.Unstructured, release string, opts ApplyOpts) error {
 	labels := live.GetLabels()
 	owner := labels[instanceLabelKey]
-	if opts.Adopt || owner == release || (owner == "" && labels[managedByLabelKey] == managedByLabelVal) {
+	if opts.Adopt || ownedBy(live, release, opts.releaseNamespace) || (owner == "" && labels[managedByLabelKey] == managedByLabelVal) {
 		return nil
 	}
+	if owner != "" && owner == release {
+		owner = live.GetAnnotations()[releaseNamespaceAnnotation] + "/" + owner
+	}
 	return &NotOwnedError{Owner: owner}
+}
+
+// ownedBy reports whether obj belongs to the release named release in
+// namespace releaseNS: its instance label names the release and, when the
+// object records a release namespace (objects applied by older ct do not),
+// that namespace matches.
+func ownedBy(obj *unstructured.Unstructured, release, releaseNS string) bool {
+	if obj.GetLabels()[instanceLabelKey] != release {
+		return false
+	}
+	recorded := obj.GetAnnotations()[releaseNamespaceAnnotation]
+	return recorded == "" || releaseNS == "" || recorded == releaseNS
+}
+
+// withReleaseNamespace returns obj with the release namespace annotation.
+func withReleaseNamespace(obj *unstructured.Unstructured, ns string) *unstructured.Unstructured {
+	if ns == "" {
+		return obj
+	}
+	out := obj.DeepCopy()
+	ann := out.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	ann[releaseNamespaceAnnotation] = ns
+	out.SetAnnotations(ann)
+	return out
+}
+
+// hasLegacyApplyManager reports whether the single field manager of older ct
+// still owns fields of obj.
+func hasLegacyApplyManager(obj *unstructured.Unstructured) bool {
+	for _, mf := range obj.GetManagedFields() {
+		if mf.Manager == legacyFieldManager && mf.Operation == metav1.ManagedFieldsOperationApply {
+			return true
+		}
+	}
+	return false
+}
+
+// releaseLegacyFields applies an empty object as the legacy manager "ct",
+// which gives up every field it owned. Fields the release still sets are
+// owned by its own manager by now; the rest, which the code no longer sets,
+// are removed, as they would have been without the manager change.
+func releaseLegacyFields(ctx context.Context, dyn dynamic.ResourceInterface, obj *unstructured.Unstructured) {
+	meta := map[string]interface{}{"name": obj.GetName()}
+	if ns := obj.GetNamespace(); ns != "" {
+		meta["namespace"] = ns
+	}
+	data, err := json.Marshal(map[string]interface{}{"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "metadata": meta})
+	if err != nil {
+		return
+	}
+	force := false
+	if _, err := dyn.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{FieldManager: legacyFieldManager, Force: &force}); err != nil {
+		log.Printf("%s %s/%s: could not release the fields of the old field manager %q: %v", color.YellowString("warning"), obj.GetKind(), obj.GetName(), legacyFieldManager, err)
+	}
 }
 
 // serverSideApply patches with the release's field manager, forcing only

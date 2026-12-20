@@ -494,7 +494,7 @@ func Run(ctx context.Context, opts RunOpts) error {
 		return err
 	}
 
-	if err := cluster.ApplyRelease(ctx, devResult.Namespace, normalizedOpts.ReleaseName, resources, k8s.ApplyOpts{}); err != nil {
+	if err := cluster.ApplyRelease(ctx, devResult.Namespace, normalizedOpts.ReleaseName, resources, devApplyOpts); err != nil {
 		return fmt.Errorf("applying resources: %w", err)
 	}
 
@@ -876,3 +876,9 @@ func floatToInt(v float64) (int, error) {
 	}
 	return n, nil
 }
+
+// devApplyOpts: ct dev re-applies over and over on a development cluster,
+// where controllers (an HPA's replicas) and kubectl edits own fields; it
+// takes them back instead of stopping. It never adopts another release's
+// objects.
+var devApplyOpts = k8s.ApplyOpts{ForceConflicts: true}

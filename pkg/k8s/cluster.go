@@ -20,6 +20,11 @@ type ApplyOpts struct {
 	// those are kept (deleting either removes everything inside).
 	PruneNamespaces bool
 	PruneCRDs       bool
+
+	// releaseNamespace is the release's inventory namespace, set by
+	// applyRelease and planRelease: it is written on every object and must
+	// match for the release to own it.
+	releaseNamespace string
 }
 
 // DeleteOpts configures DeleteRelease and PlanDelete.

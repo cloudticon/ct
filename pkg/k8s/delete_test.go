@@ -67,7 +67,7 @@ func TestDelete_ContinuesOnNotFound(t *testing.T) {
 	deleted, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "missing"},
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "existing"},
-	}, "rel")
+	}, "rel", "")
 	require.NoError(t, err)
 	assert.Equal(t, 1, deleted)
 	assert.Equal(t, map[string]string{"existing": "uid-e"}, deletions(dynClient))
@@ -86,7 +86,7 @@ func TestDelete_UsesClusterScopedClient(t *testing.T) {
 
 	_, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "Namespace", Name: "prod"},
-	}, "rel")
+	}, "rel", "")
 	require.NoError(t, err)
 
 	var verbs []string
@@ -115,7 +115,7 @@ func TestDelete_ReturnsJoinedErrors(t *testing.T) {
 	_, err := c.del(context.Background(), []ResourceRef{
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "cfg1"},
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "cfg2"},
-	}, "rel")
+	}, "rel", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "deleting resources")
 	assert.Contains(t, err.Error(), "boom")

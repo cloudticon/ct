@@ -30,6 +30,11 @@ const (
 	instanceLabelKey  = "ct.cloudticon.com/instance"
 	inventoryDataKey  = "resources"
 	inventoryCMPrefix = "ct-inventory-"
+	// releaseNamespaceAnnotation holds the namespace of the release (its
+	// inventory) that applied an object: releases are per namespace, so two
+	// releases named alike in two namespaces must not own each other's
+	// cluster-scoped objects.
+	releaseNamespaceAnnotation = "ct.cloudticon.com/release-namespace"
 )
 
 // ReleaseInfo summarizes a release tracked in inventory.
@@ -54,6 +59,7 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 		return err
 	}
 	defer unlock()
+	opts.releaseNamespace = lockNs
 
 	inv, err := loadInventoryState(ctx, c, namespace, releaseName)
 	if err != nil {
@@ -100,7 +106,7 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 
 	if len(prune) > 0 {
 		log.Printf("%s %d orphaned resource(s)", color.HiRedString("pruning"), len(prune))
-		if _, err := c.del(ctx, prune, releaseName); err != nil {
+		if _, err := c.del(ctx, prune, releaseName, lockNs); err != nil {
 			return fmt.Errorf("pruning orphaned resources: %w", err)
 		}
 	}

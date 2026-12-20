@@ -34,11 +34,11 @@ type ResourceRef struct {
 // release, and deleted with a UID precondition, so an object re-created by
 // someone else in the meantime is never removed. It returns how many objects
 // it deleted.
-func (c *client) del(ctx context.Context, refs []ResourceRef, release string) (int, error) {
+func (c *client) del(ctx context.Context, refs []ResourceRef, release, releaseNS string) (int, error) {
 	var errs []error
 	deleted := 0
 	for _, ref := range orderForDelete(refs) {
-		ok, err := c.deleteOwned(ctx, ref, release)
+		ok, err := c.deleteOwned(ctx, ref, release, releaseNS)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -70,7 +70,7 @@ func (c *client) targetClient(ref ResourceRef) (dynamic.ResourceInterface, strin
 
 // ownedLive returns the live object of ref when it exists and belongs to
 // release, nil otherwise (missing, or owned by someone else).
-func (c *client) ownedLive(ctx context.Context, ref ResourceRef, release string) (*unstructured.Unstructured, error) {
+func (c *client) ownedLive(ctx context.Context, ref ResourceRef, release, releaseNS string) (*unstructured.Unstructured, error) {
 	dyn, _, err := c.targetClient(ref)
 	if err != nil {
 		var unknown *UnknownKindError
@@ -86,13 +86,13 @@ func (c *client) ownedLive(ctx context.Context, ref ResourceRef, release string)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s %q: %w", ref.Kind, ref.Name, err)
 	}
-	if live.GetLabels()[instanceLabelKey] != release {
+	if !ownedBy(live, release, releaseNS) || (ref.UID != "" && string(live.GetUID()) != ref.UID) {
 		return nil, nil
 	}
 	return live, nil
 }
 
-func (c *client) deleteOwned(ctx context.Context, ref ResourceRef, release string) (bool, error) {
+func (c *client) deleteOwned(ctx context.Context, ref ResourceRef, release, releaseNS string) (bool, error) {
 	dyn, ns, err := c.targetClient(ref)
 	if err != nil {
 		var unknown *UnknownKindError
@@ -114,12 +114,19 @@ func (c *client) deleteOwned(ctx context.Context, ref ResourceRef, release strin
 	if err != nil {
 		return false, fmt.Errorf("reading %s %q: %w", ref.Kind, ref.Name, err)
 	}
-	if owner := live.GetLabels()[instanceLabelKey]; owner != release {
+	if !ownedBy(live, release, releaseNS) {
 		who := "no ct release"
-		if owner != "" {
+		if owner := live.GetLabels()[instanceLabelKey]; owner != "" {
 			who = "release " + owner
+			if ns := live.GetAnnotations()[releaseNamespaceAnnotation]; ns != "" {
+				who += " in namespace " + ns
+			}
 		}
 		log.Printf("%s %s: it belongs to %s, not %s", color.YellowString("left in place"), where, who, release)
+		return false, nil
+	}
+	if ref.UID != "" && string(live.GetUID()) != ref.UID {
+		log.Printf("%s %s: it was deleted and re-created since ct applied it", color.YellowString("left in place"), where)
 		return false, nil
 	}
 	uid := live.GetUID()
