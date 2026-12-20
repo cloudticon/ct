@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,7 +15,6 @@ import (
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/cloudticon/ct/pkg/lock"
 	"github.com/spf13/cobra"
-	"golang.org/x/mod/semver"
 )
 
 // newPackageCache returns the package cache commands use; tests replace it.
@@ -92,6 +92,9 @@ const maxSelectRounds = 10
 type fetchedPin struct {
 	pin lock.Package
 	dir string
+	// fromSelected: taken from an old pin selected to this version, which
+	// only a seeded attempt may use.
+	fromSelected bool
 }
 
 // lockPins bundles entry and pins every package URL it imports. When one
@@ -106,18 +109,16 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	var mu sync.Mutex
 	requested := map[string]bool{}
 	fetched := map[string]fetchedPin{}
-	// Without --update, the first attempt starts from the old lock's
-	// selections, so its pins are kept and a warm cache needs no network.
-	seedURLs := oldSelections(old)
-	seeded := len(seedURLs) > 0
-	selected := map[string]string{}
-	for m, u := range seedURLs {
-		selected[m] = mustVersion(u)
-	}
+	// Without --update, the first attempt bundles under the old lock's
+	// selections. If it requests exactly the URLs the old lock pins, the
+	// project did not change and the old pins come back as they are (no
+	// network on a warm cache). Otherwise the seed is discarded and the
+	// selection runs from scratch, as for a new lock.
+	seeded := len(oldSelections(old)) > 0
+	selected := oldSelections(old)
 
 	for round := 1; ; round++ {
 		pins := map[string]lock.Package{}
-		deselected := map[string]bool{} // modules with a URL resolved to another version
 		tr := engine.NewTranspiler(absDir)
 		tr.Resolve = func(url string) (string, error) {
 			mu.Lock()
@@ -127,16 +128,20 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 			if ref, err := cache.ParsePackageURL(url); err == nil {
 				if v, ok := selected[ref.Module()]; ok && v != ref.Version {
 					resolved, sel = ref.WithVersion(v).URL(), v
-					deselected[ref.Module()] = true
 				}
 			}
 			fp, ok := fetched[resolved]
 			if !ok {
-				pin, dir, err := pinPackage(c, resolved, oldPin(old, resolved))
+				existing, fromSelected := ownPin(old, resolved), false
+				if existing == nil && seeded {
+					existing = oldPin(old, resolved)
+					fromSelected = existing != nil
+				}
+				pin, dir, err := pinPackage(c, resolved, existing)
 				if err != nil {
 					return "", err
 				}
-				fp = fetchedPin{pin: pin, dir: dir}
+				fp = fetchedPin{pin: pin, dir: dir, fromSelected: fromSelected}
 				fetched[resolved] = fp
 			}
 			pins[url] = lock.Package{URL: url, Commit: fp.pin.Commit, Hash: fp.pin.Hash, Selected: sel}
@@ -145,34 +150,25 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 		_, bundleErr := tr.Bundle(entry)
 
 		if seeded {
-			// Under the seed, deselected versions are never loaded, so what
-			// they imported is known only from the old lock: a selection of
-			// module M still counts as requested while a URL of another
-			// module is deselected (it may be the one that asked for it).
-			for m, u := range seedURLs {
-				for d := range deselected {
-					if d != m {
-						requested[u] = true
-						break
-					}
+			seeded = false
+			if sameURLs(requested, old) {
+				if bundleErr != nil {
+					return nil, bundleErr
 				}
+				return pins, nil
 			}
+			// The imports changed: start again without the seed, with a
+			// full budget of rounds.
+			clear(requested)
+			maps.DeleteFunc(fetched, func(_ string, fp fetchedPin) bool { return fp.fromSelected })
+			selected = map[string]string{}
+			round = 0
+			continue
 		}
+
 		next, err := lock.Select(mapKeys(requested))
 		if err != nil {
 			return nil, err
-		}
-		if seeded {
-			seeded = false
-			if !covers(next, selected) {
-				// The imports changed and the seed does not hold; requests
-				// made under it may come from versions no longer selected.
-				// Start again without it, with a full budget of rounds.
-				clear(requested)
-				selected = map[string]string{}
-				round = 0
-				continue
-			}
 		}
 		moving := changedModules(selected, next)
 		if len(moving) == 0 {
@@ -194,12 +190,13 @@ func lockPins(c *cache.Cache, entry, absDir string, old *lock.File) (map[string]
 	}
 }
 
-// covers reports whether next selects every module of seed at the seed's
-// version or higher.
-func covers(next, seed map[string]string) bool {
-	for m, v := range seed {
-		n, ok := next[m]
-		if !ok || semver.Compare(n, v) < 0 {
+// sameURLs reports whether requested holds exactly the URLs old pins.
+func sameURLs(requested map[string]bool, old *lock.File) bool {
+	if old == nil || len(requested) != len(old.Packages) {
+		return false
+	}
+	for _, p := range old.Packages {
+		if !requested[p.URL] {
 			return false
 		}
 	}
@@ -215,11 +212,13 @@ func mapKeys(m map[string]bool) []string {
 	return out
 }
 
-// mustVersion returns the version of a URL from oldSelections (which only
-// returns URLs that parse).
-func mustVersion(url string) string {
-	ref, _ := cache.ParsePackageURL(url)
-	return ref.Version
+// ownPin returns the old lock's pin of url when it holds url's own version
+// (not a version url was unified to).
+func ownPin(old *lock.File, url string) *lock.Package {
+	if p := old.Find(url); p != nil && p.Selected == "" {
+		return p
+	}
+	return nil
 }
 
 // oldPin returns the old lock's pin whose content is url's version: its own
@@ -236,8 +235,7 @@ func oldPin(old *lock.File, url string) *lock.Package {
 	return nil
 }
 
-// oldSelections returns module → URL of the selected version for the old
-// lock's selected pins.
+// oldSelections returns module → selected version of the old lock's pins.
 func oldSelections(old *lock.File) map[string]string {
 	sel := map[string]string{}
 	if old == nil {
@@ -248,7 +246,7 @@ func oldSelections(old *lock.File) map[string]string {
 			continue
 		}
 		if ref, err := cache.ParsePackageURL(p.URL); err == nil {
-			sel[ref.Module()] = p.ResolvedURL()
+			sel[ref.Module()] = p.Selected
 		}
 	}
 	return sel

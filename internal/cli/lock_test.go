@@ -482,8 +482,57 @@ __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "k8
 	f, _ := lock.Read(dir)
 	assert.Equal(t, "v1.36.0", f.Find("https://github.com/acme/k8s@v1.33.2").Selected)
 	assert.Equal(t, "v1.36.0", f.Find("https://github.com/acme/k8s@v1.34.0").Selected)
-	assert.Equal(t, before+1, remote.fetches, "only the new version is fetched")
+	// The project changed, so the selection runs from scratch: the new
+	// version and k8s@v1.33.2 (its old pin held v1.34.0, not its own
+	// version) are fetched; own pins are reused.
+	assert.Equal(t, before+2, remote.fetches)
 	out, err := runCmd(t, "template", "demo", dir, "--locked")
 	require.NoError(t, err)
 	assert.Contains(t, out, "name: k8s-1.36.0-1.36.0-1.36.0")
+}
+
+// A package imported at two versions for reasons of its own (factories)
+// must not keep another package's stale selection alive.
+func TestLock_DropsStaleSelectionWithUnrelatedSelection(t *testing.T) {
+	remote := map[string]string{
+		"acme/a@v1.0.0":         `export { v as av } from "github.com/acme/k8s@v1.34.0";`,
+		"acme/b@v1.0.0":         `export { v as bv } from "github.com/acme/k8s@v1.35.0";`,
+		"acme/factories@v1.0.0": `export const f = "f1";`,
+		"acme/factories@v2.0.0": `export const f = "f2";`,
+		"acme/k8s@v1.34.0":      `export const v = "1.34.0";`,
+		"acme/k8s@v1.35.0":      `export const v = "1.35.0";`,
+	}
+	useFakeRemote(t, remote)
+	dir := writeProject(t, `import { av } from "github.com/acme/a@v1.0.0";
+import { bv } from "github.com/acme/b@v1.0.0";
+import { f as f1 } from "github.com/acme/factories@v1.0.0";
+import { f as f2 } from "github.com/acme/factories@v2.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: av + "-" + bv + "-" + f1 + "-" + f2 } });
+`, nil)
+	_, err := runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	f, _ := lock.Read(dir)
+	require.Equal(t, "v1.35.0", f.Find("https://github.com/acme/k8s@v1.34.0").Selected)
+	require.Equal(t, "v2.0.0", f.Find("https://github.com/acme/factories@v1.0.0").Selected)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(`import { av } from "github.com/acme/a@v1.0.0";
+import { f as f1 } from "github.com/acme/factories@v1.0.0";
+import { f as f2 } from "github.com/acme/factories@v2.0.0";
+__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: av + "-" + f1 + "-" + f2 } });
+`), 0o644))
+	_, err = runCmd(t, "lock", dir)
+	require.NoError(t, err)
+	relocked, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	f, _ = lock.Read(dir)
+	assert.Empty(t, f.Find("https://github.com/acme/k8s@v1.34.0").Selected, "nothing imports v1.35.0 any more")
+	assert.Equal(t, "v2.0.0", f.Find("https://github.com/acme/factories@v1.0.0").Selected)
+
+	_, err = runCmd(t, "lock", dir, "--update")
+	require.NoError(t, err)
+	fresh, _ := os.ReadFile(filepath.Join(dir, lock.FileName))
+	assert.Equal(t, string(fresh), string(relocked), "the lock is a function of the project")
+
+	out, err := runCmd(t, "template", "demo", dir, "--locked")
+	require.NoError(t, err)
+	assert.Contains(t, out, "name: 1.34.0-f2-f2")
 }
