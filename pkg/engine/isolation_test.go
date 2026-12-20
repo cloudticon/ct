@@ -118,3 +118,18 @@ func requireCode(t *testing.T, err error, code string) {
 	require.NotEmpty(t, list)
 	assert.Equal(t, code, list[0].Code, list.Error())
 }
+
+func TestRender_GetterThatLoopsIsATimeoutNotAPanic(t *testing.T) {
+	_, err := engine.Render(engine.ExecuteOpts{
+		JSCode:  `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "g" }, get data() { for (;;) {} } });`,
+		Timeout: 300 * time.Millisecond,
+	})
+	requireCode(t, err, diag.CodeTimeout)
+}
+
+func TestRender_GetterThatThrowsIsARuntimeError(t *testing.T) {
+	_, err := engine.Render(engine.ExecuteOpts{
+		JSCode: `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "g" }, get data() { throw new Error("boom"); } });`,
+	})
+	requireCode(t, err, diag.CodeRuntime)
+}

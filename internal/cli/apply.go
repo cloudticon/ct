@@ -106,6 +106,7 @@ func renderForApply(releaseName, source string, opts *applyOpts) ([]k8s.Resource
 
 	opts.templateOpts.releaseName = releaseName
 	opts.templateOpts.sourceURL = remoteSourceURL(source)
+	opts.templateOpts.sourceRoot = remoteSourceRoot(source, resolvedDir)
 	resources, where, err := renderResourcesForApply(resolvedDir, opts.templateOpts)
 	if err != nil {
 		return nil, nil, err

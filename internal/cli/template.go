@@ -31,6 +31,9 @@ type templateOpts struct {
 	offline         bool
 	// sourceURL is the package URL of a remote source, "" for a local one.
 	sourceURL string
+	// sourceRoot is the repository directory of a remote source rendered
+	// from a sub-path: its imports may reach the whole repository.
+	sourceRoot string
 }
 
 func newTemplateCmd() *cobra.Command {
@@ -79,6 +82,7 @@ func runTemplate(cmd *cobra.Command, releaseName, sourceDir string, opts templat
 
 	opts.releaseName = releaseName
 	opts.sourceURL = remoteSourceURL(sourceDir)
+	opts.sourceRoot = remoteSourceRoot(sourceDir, resolvedDir)
 	resources, err := renderResources(resolvedDir, opts)
 	if err != nil {
 		return err
@@ -127,6 +131,11 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 	tr.RefreshPackages = opts.noCache
 	if opts.sourceURL != "" {
 		tr.MarkFresh(opts.sourceURL) // resolveSourceDir already re-downloaded it
+	}
+	if opts.sourceRoot != "" {
+		if root, err := filepath.Abs(opts.sourceRoot); err == nil {
+			tr.Root = root
+		}
 	}
 
 	valuesFiles := resolveValuesFiles(dir, opts.valuesFiles)

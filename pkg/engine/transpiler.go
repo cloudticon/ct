@@ -30,6 +30,10 @@ type Transpiler struct {
 	// cache (e.g. lock.Resolver for ct.lock pins and vendored packages).
 	// Errors that are diag.List keep their code and hint.
 	Resolve func(url string) (string, error)
+	// Root is the directory the project's imports are confined to; empty
+	// means the project directory. A remote source rendered from a
+	// sub-path sets it to the repository, which is its package.
+	Root string
 
 	mu        sync.Mutex
 	refreshed map[string]bool
@@ -73,10 +77,26 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 		baseDir = filepath.Dir(absEntry)
 	}
 	t.resetRoots()
-	t.addRoot(baseDir)
+	if t.Root != "" {
+		t.addRoot(t.Root)
+	} else {
+		t.addRoot(baseDir)
+	}
 
-	result := api.Build(api.BuildOptions{
-		EntryPoints:       []string{absEntry},
+	result := api.Build(t.buildOptions(absEntry, baseDir))
+
+	if len(result.Errors) > 0 {
+		return "", t.bundleDiagnostics(result.Errors, baseDir)
+	}
+	if len(result.OutputFiles) == 0 {
+		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
+	}
+	return string(result.OutputFiles[0].Contents), nil
+}
+
+func (t *Transpiler) buildOptions(entry, baseDir string) api.BuildOptions {
+	return api.BuildOptions{
+		EntryPoints:       []string{entry},
 		AbsWorkingDir:     baseDir,
 		Bundle:            true,
 		Format:            api.FormatIIFE,
@@ -93,15 +113,7 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 		// files in the project's parent directories.
 		TsconfigRaw: "{}",
 		Plugins:     []api.Plugin{t.confinePlugin(), asyncDetectPlugin(), t.urlResolverPlugin()},
-	})
-
-	if len(result.Errors) > 0 {
-		return "", t.bundleDiagnostics(result.Errors, baseDir)
 	}
-	if len(result.OutputFiles) == 0 {
-		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
-	}
-	return string(result.OutputFiles[0].Contents), nil
 }
 
 // asyncFeaturesOff makes esbuild's parser reject every async construct with
@@ -207,6 +219,10 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 
 			build.OnResolve(api.OnResolveOptions{Filter: `^[a-zA-Z0-9]`},
 				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+					// On Windows the entry point (C:\...) starts with a letter.
+					if args.Kind == api.ResolveEntryPoint || filepath.IsAbs(args.Path) {
+						return api.OnResolveResult{}, nil
+					}
 					url, ok := packages.ImportURL(args.Path)
 					if !ok {
 						// No npm and no node_modules lookup, in the project
@@ -217,7 +233,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 						}}}, nil
 					}
 					_, subPath := packages.SplitPackagePath(args.Path)
-					if slices.Contains(strings.Split(subPath, "/"), "..") {
+					if slices.Contains(strings.Split(strings.ReplaceAll(subPath, `\`, "/"), "/"), "..") {
 						return api.OnResolveResult{}, fmt.Errorf("import %q leaves its package", args.Path)
 					}
 

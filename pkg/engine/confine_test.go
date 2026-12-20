@@ -138,3 +138,37 @@ func TestBundle_PackageCannotReachAnotherPackage(t *testing.T) {
 	require.ErrorAs(t, err, &list)
 	assertCode(t, list, diag.CodeImportOutsidePackage)
 }
+
+// On Windows the entry point is C:\...\main.ct: it starts with a letter, so
+// it reaches the bare-import hook, which must leave entry points to esbuild.
+func TestBundle_DriveLetterEntryIsNotABareImport(t *testing.T) {
+	dir := t.TempDir()
+	texts := engine.NewTranspiler(dir).BuildErrors(`C:\proj\main.ct`, dir)
+	for _, text := range texts {
+		assert.NotRegexp(t, `^(url-resolver|confine): `, text, "a ct plugin rejected the entry point")
+	}
+}
+
+func TestBundle_RootCoversParentOfProject(t *testing.T) {
+	repo := t.TempDir()
+	writeTS(t, repo, "lib/x.ts", `export const x = "shared";`)
+	writeTS(t, repo, "deploy/main.ct", `import { x } from "../lib/x"; console.log(x);`)
+	tr := engine.NewTranspiler(filepath.Join(repo, "deploy"))
+	tr.Root = repo
+	js, err := tr.Bundle(filepath.Join(repo, "deploy", "main.ct"))
+	require.NoError(t, err)
+	assert.Contains(t, js, "shared")
+}
+
+func TestBundle_PackageSubPathWithBackslashDotDot(t *testing.T) {
+	cacheDir := t.TempDir()
+	writeTS(t, filepath.Join(cacheDir, "github.com", "a", "lib@v1"), "index.ts", `export const v = 1;`)
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { v } from "github.com/a/lib@v1/..\\..\\b"; console.log(v);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = &cache.Cache{Dir: cacheDir}
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Contains(t, list[0].Message, "leaves its package")
+}

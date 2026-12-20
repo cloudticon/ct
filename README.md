@@ -250,7 +250,7 @@ if (Values.redis?.enabled) {
 - Packages are cloned on first use into the package cache and reused offline. The cache is `$CT_CACHE_DIR` when set, otherwise `~/.ct/cache/`; set `CT_CACHE_DIR` in CI and containers that have no home directory. `--no-cache` re-downloads the source and every imported package (useful for branch versions like `@master`).
 - `ct lock` writes `ct.lock`: every imported package (also those imported by packages) pinned to the commit its version resolved to and a hash of its files, plus the ct version that wrote it. With a `ct.lock`, renders use the pinned commits and check the hashes (`package-hash-mismatch`), so `@master` no longer moves under you; `ct lock --update` moves the pins. `--locked` also fails when an import is not pinned, a pin is unused (`lock-mismatch`), or the lock was written by another ct version (`ct-version-mismatch`). `--offline` never downloads.
 - `ct vendor` copies the pinned packages into `vendor/<host>/<owner>/<repo>@<version>/`. A package with a `vendor/` directory renders from it alone, with no network and no cache. `ct vendor -o <dir>` copies the package itself plus its dependencies, e.g. into a GitOps repository.
-- A package download stops after 2 minutes or 256 MiB. A render stops after 1 minute (`timeout`) or when it allocates more than 1 GiB (`memory-limit`).
+- A package download stops after 2 minutes or 256 MiB. A render stops after 1 minute (`timeout`), or with `memory-limit` when the process heap has grown by more than 1 GiB. The memory check is a coarse guard against runaway loops, not a sandbox: one huge allocation inside a built-in call (e.g. `new Array(4e8).fill(0)`) finishes before it is noticed.
 - Private repositories need git credentials for https (e.g. `gh auth setup-git`). `ct` never waits on a password prompt.
 - Imports stay inside their package: a project file imports files of the project, a package file files of that package. `../` out of it, absolute paths, symlinks pointing outside and file types other than `.ts`, `.ct`, `.tsx`, `.js` and `.json` fail with `import-outside-package`. `tsconfig.json` files are not read.
 - There is no npm (no `node_modules` lookup), and no `async`/`await`: rendering is synchronous.
@@ -307,7 +307,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, or `error` for anything else):
 
 ```json
 {

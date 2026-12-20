@@ -56,3 +56,20 @@ func remoteSourceURL(arg string) string {
 	url, _ := packages.ImportURL(arg)
 	return url
 }
+
+// remoteSourceRoot returns the repository directory of a remote source (the
+// resolved directory without its sub-path), or "" for a local source.
+func remoteSourceRoot(arg, resolvedDir string) string {
+	if remoteSourceURL(arg) == "" {
+		return ""
+	}
+	_, subPath := packages.SplitPackagePath(arg)
+	root := resolvedDir
+	for range strings.Split(strings.Trim(filepath.ToSlash(subPath), "/"), "/") {
+		if subPath == "" {
+			break
+		}
+		root = filepath.Dir(root)
+	}
+	return root
+}

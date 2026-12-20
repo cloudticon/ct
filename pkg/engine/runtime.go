@@ -29,7 +29,9 @@ type ExecuteOpts struct {
 	// means DefaultTimeout, a negative value no limit.
 	Timeout time.Duration
 	// MemoryLimit aborts a render whose heap grows by more than this many
-	// bytes. Zero means DefaultMemoryLimit.
+	// bytes. Zero means DefaultMemoryLimit. It measures the whole process
+	// heap between script instructions, so it stops runaway loops, not one
+	// huge allocation inside a built-in; it is not a sandbox.
 	MemoryLimit uint64
 	// Now is the clock scripts see through Date; nil means FixedTime, so the
 	// same input always renders the same bytes.
@@ -44,6 +46,8 @@ var (
 )
 
 // FixedTime is what Date.now() and new Date() return during a render.
+// Local-time Date methods also follow time.Local, which the ct CLI pins to
+// UTC; library callers that need identical bytes everywhere do the same.
 var FixedTime = time.Unix(0, 0).UTC()
 
 // seededRandom gives every render the same Math.random() sequence.
@@ -118,6 +122,10 @@ func Render(opts ExecuteOpts) (*Result, error) {
 	}
 
 	resources, err := extractResources(vm)
+	var abort renderAbort
+	if errors.As(err, &abort) {
+		return nil, runtimeDiagnostics(abort.err, opts.SourceDir)
+	}
 	if err != nil {
 		return nil, diag.Errorf(diag.CodeInvalidResource, "%v", err)
 	}
@@ -379,7 +387,24 @@ func exceptionMessage(ex *goja.Exception) (msg string) {
 	return ex.Error()
 }
 
-func extractResources(vm *goja.Runtime) ([]Resource, error) {
+func extractResources(vm *goja.Runtime) (resources []Resource, err error) {
+	// Exporting runs getters and Proxy traps outside goja's own error
+	// handling: a getter that throws, loops (interrupted by the timeout) or
+	// allocates without end panics here. Turn that into a diagnostic.
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		switch e := r.(type) {
+		case *goja.InterruptedError:
+			resources, err = nil, renderAbort{e}
+		case *goja.Exception:
+			resources, err = nil, renderAbort{e}
+		default:
+			panic(r)
+		}
+	}()
 	val := vm.GlobalObject().Get("__ct_resources")
 	if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
 		return nil, fmt.Errorf("__ct_resources is not defined")
@@ -391,7 +416,7 @@ func extractResources(vm *goja.Runtime) ([]Resource, error) {
 		return nil, fmt.Errorf("__ct_resources is not an array, got %T", exported)
 	}
 
-	resources := make([]Resource, 0, len(arr))
+	resources = make([]Resource, 0, len(arr))
 	for i, item := range arr {
 		res, ok := unwrapProxy(item).(map[string]interface{})
 		if !ok {
@@ -460,6 +485,11 @@ func unwrapProxy(v interface{}) interface{} {
 		v = t.Export()
 	}
 }
+
+// renderAbort carries a JS error raised while exporting the resources.
+type renderAbort struct{ err error }
+
+func (r renderAbort) Error() string { return r.err.Error() }
 
 // memoryLimitError is the interrupt value of a render stopped by the memory
 // watchdog; it holds the limit in bytes.
