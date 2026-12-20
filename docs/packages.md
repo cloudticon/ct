@@ -90,6 +90,7 @@ It bundles `main.ct`, resolves every imported package, **including packages impo
 | `hash` | a hash of the package's files: `sha256` over every regular file's path and content hash, sorted by path, `.git` left out. A symlink in a package is an error. |
 | `selected` | only when a package was requested at several versions: the version `ct lock` selected for it. The `url` keeps the version that was requested, the `commit` and `hash` are those of the selected one. Left out otherwise. |
 | `ct` | the ct version that wrote the lock |
+| `lockVersion` | the format of the file: `1` when no pin is `selected`, `2` when some pin is. A lock without selection stays `1`, byte for byte, so older ct versions keep reading it; they refuse a `2` lock (run that project with this ct or newer). ct reads both. |
 
 For example, a package that asks for `k8s@v1.33.2` while `main.ct` asks for `k8s@v1.35.0` gives two entries on the same commit:
 
@@ -114,7 +115,7 @@ Run `--update` on purpose, in its own commit, and read the diff of `ct.lock`.
 
 ### What a lock changes in a render
 
-Once `ct.lock` exists, `ct template`, `ct check`, `ct apply`, `ct diff` and `ct dev` use the pinned commits and check each package's hash. A package whose files differ from the lock fails:
+Once `ct.lock` exists, `ct template`, `ct check`, `ct apply`, `ct diff`, `ct dev` (main.ct and dev.ct) and `ct types --dev` use the pinned commits and check each package's hash. A package whose files differ from the lock fails:
 
 ```
 Error: package github.com/cloudticon/k8s@master does not match ct.lock (hash sha256:…, pinned sha256:…) [package-hash-mismatch]

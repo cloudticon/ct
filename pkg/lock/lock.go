@@ -19,7 +19,13 @@ import (
 // FileName is the lock file in a package's root directory.
 const FileName = "ct.lock"
 
-const currentLockVersion = 1
+// Lock versions: 1 has no "selected" pins, 2 has some. A lock without
+// selection is written as 1, so ct versions from before selection keep
+// reading it; a lock with selection is 2, which they refuse by its version.
+const (
+	lockVersionPlain    = 1
+	lockVersionSelected = 2
+)
 
 // Package is one pinned import.
 type Package struct {
@@ -51,6 +57,7 @@ func (p Package) ResolvedURL() string {
 
 // File is the content of ct.lock.
 type File struct {
+	// LockVersion is the version Read found; Write sets it from the pins.
 	LockVersion int    `json:"lockVersion"`
 	CT          string `json:"ct"`
 	// Packages are sorted by URL.
@@ -67,14 +74,23 @@ func Read(dir string) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
+	// The version first: a lock from a newer ct is refused by its version,
+	// not by the first field this ct does not know.
+	var head struct {
+		LockVersion int `json:"lockVersion"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, invalid(path, err.Error())
+	}
+	if head.LockVersion != lockVersionPlain && head.LockVersion != lockVersionSelected {
+		return nil, invalid(path, fmt.Sprintf("unsupported lockVersion %d (this ct reads %d and %d)",
+			head.LockVersion, lockVersionPlain, lockVersionSelected))
+	}
 	var f File
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
 		return nil, invalid(path, err.Error())
-	}
-	if f.LockVersion != currentLockVersion {
-		return nil, invalid(path, fmt.Sprintf("unsupported lockVersion %d (this ct reads %d)", f.LockVersion, currentLockVersion))
 	}
 	return &f, nil
 }
@@ -89,9 +105,15 @@ func invalid(path, why string) error {
 }
 
 // Write stores the lock as dir/ct.lock: packages sorted by URL, indented
-// JSON, trailing newline, so the same pins always give the same bytes.
+// JSON, trailing newline, so the same pins always give the same bytes. The
+// lockVersion is 2 when a pin is selected, else 1.
 func (f *File) Write(dir string) error {
-	out := File{LockVersion: currentLockVersion, CT: f.CT, Packages: append([]Package{}, f.Packages...)}
+	out := File{LockVersion: lockVersionPlain, CT: f.CT, Packages: append([]Package{}, f.Packages...)}
+	for _, p := range out.Packages {
+		if p.Selected != "" {
+			out.LockVersion = lockVersionSelected
+		}
+	}
 	if out.Packages == nil {
 		out.Packages = []Package{}
 	}
