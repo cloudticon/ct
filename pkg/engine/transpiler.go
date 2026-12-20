@@ -28,6 +28,10 @@ type Transpiler struct {
 
 	mu        sync.Mutex
 	refreshed map[string]bool
+	// roots are the real paths of the directories a bundle may read from:
+	// the project and every package resolved so far. Files may import only
+	// within their own root.
+	roots map[string]bool
 }
 
 // MarkFresh records that a package URL was already re-downloaded in this run
@@ -63,6 +67,8 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	if baseDir == "" {
 		baseDir = filepath.Dir(absEntry)
 	}
+	t.resetRoots()
+	t.addRoot(baseDir)
 
 	result := api.Build(api.BuildOptions{
 		EntryPoints:       []string{absEntry},
@@ -78,7 +84,10 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 			".ts": api.LoaderTS,
 			".ct": api.LoaderTS,
 		},
-		Plugins: []api.Plugin{asyncDetectPlugin(), t.urlResolverPlugin()},
+		// A non-empty raw tsconfig stops esbuild from reading tsconfig.json
+		// files in the project's parent directories.
+		TsconfigRaw: "{}",
+		Plugins:     []api.Plugin{t.confinePlugin(), asyncDetectPlugin(), t.urlResolverPlugin()},
 	})
 
 	if len(result.Errors) > 0 {
@@ -182,6 +191,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
+					t.addRoot(pkgDir)
 					return api.OnResolveResult{
 						Path: resolveFilePath(pkgDir, ""),
 					}, nil
@@ -191,7 +201,12 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 					url, ok := packages.ImportURL(args.Path)
 					if !ok {
-						return api.OnResolveResult{}, nil
+						// No npm and no node_modules lookup, in the project
+						// or above it.
+						return api.OnResolveResult{Errors: []api.Message{{
+							Text:   fmt.Sprintf("Could not resolve %q", args.Path),
+							Detail: diag.Diagnostic{Code: diag.CodeImport, Hint: npmHint},
+						}}}, nil
 					}
 					_, subPath := packages.SplitPackagePath(args.Path)
 					if slices.Contains(strings.Split(subPath, "/"), "..") {
@@ -202,6 +217,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
+					t.addRoot(pkgDir)
 
 					return api.OnResolveResult{
 						Path: resolveFilePath(pkgDir, subPath),
@@ -247,7 +263,13 @@ func (t *Transpiler) bundleDiagnostics(msgs []api.Message, baseDir string) diag.
 	list := make(diag.List, 0, len(msgs))
 	for _, m := range msgs {
 		d := diag.Diagnostic{Code: diag.CodeSyntax, Message: m.Text}
+		detail, hasDetail := m.Detail.(diag.Diagnostic)
 		switch {
+		case hasDetail:
+			d.Code, d.Hint = detail.Code, detail.Hint
+			if detail.File != "" {
+				d.File = detail.File
+			}
 		case m.Text == asyncMessage:
 			d.Code = diag.CodeAsync
 			d.Hint = "rendering is synchronous; call functions directly and drop async/await"
@@ -282,8 +304,10 @@ func importHint(text string) string {
 	if strings.HasPrefix(spec, ".") || strings.HasPrefix(spec, "/") {
 		return "paths are relative to the importing file; .ts and .ct extensions are added automatically"
 	}
-	return "ct doesn't use npm; import packages by URL, e.g. github.com/cloudticon/k8s@master"
+	return npmHint
 }
+
+const npmHint = "ct doesn't use npm; import packages by URL, e.g. github.com/cloudticon/k8s@master"
 
 // DisplayPath shortens a source path for messages: files in the project
 // become relative ("lib/app.ct"), files from the package cache become their

@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/cloudticon/ct/pkg/cache"
+	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/packages"
 )
 
@@ -21,6 +24,13 @@ func resolveSourceDir(arg string, noCache bool) (string, error) {
 
 	url, _ := packages.ImportURL(arg)
 	_, subPath := packages.SplitPackagePath(arg)
+	if slices.Contains(strings.Split(filepath.ToSlash(subPath), "/"), "..") {
+		return "", diag.List{{
+			Code:    diag.CodeImportOutsidePackage,
+			Message: fmt.Sprintf("source %q leaves its package", arg),
+			Hint:    "a sub-path names a directory inside the repository, e.g. github.com/acme/app@v1/deploy",
+		}}
+	}
 
 	if noCache {
 		if err := cacheInvalidateFn(url); err != nil {

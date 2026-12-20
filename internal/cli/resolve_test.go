@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cloudticon/ct/pkg/diag"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,4 +113,17 @@ func TestRemoteSourceURL(t *testing.T) {
 	assert.Equal(t, "", remoteSourceURL(local), "an existing directory is local even if it looks like a host")
 	assert.Equal(t, "", remoteSourceURL("."))
 	assert.Equal(t, "https://github.com/acme/infra@v1", remoteSourceURL("github.com/acme/infra@v1/deploy"))
+}
+
+func TestResolveSourceDir_RejectsDotDot(t *testing.T) {
+	origResolve := cacheResolveFn
+	t.Cleanup(func() { cacheResolveFn = origResolve })
+	cacheResolveFn = func(string) (string, error) { return t.TempDir(), nil }
+
+	_, err := resolveSourceDir("github.com/acme/app@v1/deploy/../../etc", false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "leaves")
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeImportOutsidePackage, list[0].Code)
 }

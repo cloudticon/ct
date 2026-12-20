@@ -39,6 +39,10 @@ const (
 	CodeUsage            = "usage" // ct was called wrongly: arguments, flags, command
 	// CodeMemoryLimit: the render's heap grew past the engine's cap.
 	CodeMemoryLimit = "memory-limit"
+	// CodeImportOutsidePackage: an import leaves the package it is in (a
+	// parent path, an absolute path, a symlink pointing out) or names a file
+	// type ct does not load.
+	CodeImportOutsidePackage = "import-outside-package"
 )
 
 // Frame is a position in a .ct/.ts source file.
