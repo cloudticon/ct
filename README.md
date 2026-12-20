@@ -259,6 +259,8 @@ if (Values.redis?.enabled) {
 | `Release.name` | the release name given to `ct template`/`ct apply` |
 | `Release.namespace` | the `-n` namespace (empty if not set) |
 
+Rendering is deterministic: the same sources and values give the same bytes on every machine. `Date` always sees 1970-01-01T00:00:00Z in UTC, `Math.random()` returns the same sequence on every run, and a script gets its own copy of `Values`, so writing to it changes nothing outside the render.
+
 ## Values
 
 - **Layers, lowest first:** the project's values file (the first of `values.json`, `values.yaml`, `values.yml`) is always the base; each `-f` file is merged on top in the order given; `--set` and `--set-string` come last. A base file that is also passed with `-f` is not loaded twice.

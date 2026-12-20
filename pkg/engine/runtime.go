@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -26,6 +27,17 @@ type ExecuteOpts struct {
 	// Timeout aborts scripts that run longer, e.g. an endless loop. Zero
 	// means no limit.
 	Timeout time.Duration
+	// Now is the clock scripts see through Date; nil means FixedTime, so the
+	// same input always renders the same bytes.
+	Now func() time.Time
+}
+
+// FixedTime is what Date.now() and new Date() return during a render.
+var FixedTime = time.Unix(0, 0).UTC()
+
+// seededRandom gives every render the same Math.random() sequence.
+func seededRandom() goja.RandSource {
+	return rand.New(rand.NewPCG(1, 2)).Float64
 }
 
 // Result is a rendered release.
@@ -62,6 +74,12 @@ func Render(opts ExecuteOpts) (*Result, error) {
 	// Endless recursion fails fast with a RangeError and a short stack
 	// instead of growing until the timeout.
 	vm.SetMaxCallStackSize(maxCallStackSize)
+	now := opts.Now
+	if now == nil {
+		now = func() time.Time { return FixedTime }
+	}
+	vm.SetTimeSource(now)
+	vm.SetRandSource(seededRandom())
 	origins := injectGlobals(vm, opts)
 
 	prg, err := goja.Compile(bundleName, opts.JSCode, false)

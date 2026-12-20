@@ -65,3 +65,25 @@ func splitComma(s string) []string {
 	}
 	return out
 }
+
+func renderData(t *testing.T, js string) map[string]interface{} {
+	t.Helper()
+	result, err := engine.Render(engine.ExecuteOpts{JSCode: js})
+	require.NoError(t, err)
+	return result.Resources[0]["data"].(map[string]interface{})
+}
+
+func TestRender_DateIsFixed(t *testing.T) {
+	data := renderData(t, `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "d" },
+		data: { now: String(Date.now()), iso: new Date().toISOString() } });`)
+	assert.Equal(t, "0", data["now"])
+	assert.Equal(t, "1970-01-01T00:00:00.000Z", data["iso"])
+}
+
+func TestRender_RandomIsSeeded(t *testing.T) {
+	js := `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "r" },
+		data: { r: [Math.random(), Math.random(), Math.random()].join(",") } });`
+	first := renderData(t, js)["r"]
+	second := renderData(t, js)["r"]
+	assert.Equal(t, first, second)
+}

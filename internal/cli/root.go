@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"time"
 
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/go-logr/logr"
@@ -63,7 +64,15 @@ func quietClientGo() {
 }
 
 func Execute() error {
+	pinLocalTime()
 	return rootCmd.Execute()
+}
+
+// pinLocalTime makes the process run in UTC. Scripts see Date in the local
+// time zone (getHours, toString), so without this the same .ct renders
+// differently on a laptop and in CI.
+func pinLocalTime() {
+	time.Local = time.UTC
 }
 
 // PrintError writes err to w in the format chosen with --error-format.
