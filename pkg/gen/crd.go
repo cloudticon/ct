@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -42,7 +43,15 @@ var ErrNoCRD = errors.New("no CustomResourceDefinition found")
 var (
 	dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	validKind    = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
 )
+
+// ValidKind reports whether kind is a kind ct gen accepts: a capital ASCII
+// letter followed by ASCII letters and digits. Kinds name exported factories,
+// so nothing that is not part of an identifier gets through.
+func ValidKind(kind string) bool {
+	return validKind.MatchString(kind)
+}
 
 // ValidGroup reports whether group is an API group ct gen accepts: "" or
 // "core" (the core group) or a DNS subdomain. Groups name output
@@ -59,7 +68,10 @@ func ValidVersion(version string) bool {
 
 // crd is the part of a CustomResourceDefinition the generator reads.
 type crd struct {
-	Kind string `json:"kind"`
+	Kind     string `json:"kind"`
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
 	Spec struct {
 		Group string `json:"group"`
 		Names struct {
@@ -77,10 +89,21 @@ type crd struct {
 	} `json:"spec"`
 }
 
+// name is how errors name the CRD: metadata.name, else its kind.
+func (c crd) name() string {
+	if c.Metadata.Name != "" {
+		return c.Metadata.Name
+	}
+	return strconv.Quote(c.Spec.Names.Kind)
+}
+
 // CRDKinds reads every CustomResourceDefinition of a (multi-document) YAML
 // and returns one Kind per served version that has an openAPIV3Schema, in
 // document and version order. Other documents are ignored. The group "core"
-// (how built-in kinds are written in CRD form) is the core group.
+// (how built-in kinds are written in CRD form) is the core group. A kind
+// must match ValidKind and the scope must be Namespaced (the default) or
+// Cluster; two kinds of one group/version whose factories would have the
+// same name are an error.
 func CRDKinds(data []byte) ([]Kind, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var kinds []Kind
@@ -106,6 +129,9 @@ func CRDKinds(data []byte) ([]Kind, error) {
 			return nil, fmt.Errorf("read CustomResourceDefinition: %w", err)
 		}
 		found = true
+		if !ValidKind(c.Spec.Names.Kind) {
+			return nil, fmt.Errorf("CustomResourceDefinition %s: invalid kind %q: want a capital letter followed by letters and digits, like Certificate", c.name(), c.Spec.Names.Kind)
+		}
 		group := c.Spec.Group
 		if !ValidGroup(group) {
 			return nil, fmt.Errorf("CustomResourceDefinition %s: invalid group %q: want a DNS subdomain like example.com", c.Spec.Names.Kind, group)
@@ -114,8 +140,12 @@ func CRDKinds(data []byte) ([]Kind, error) {
 			group = ""
 		}
 		scope := c.Spec.Scope
-		if scope == "" {
+		switch scope {
+		case "":
 			scope = "Namespaced"
+		case "Namespaced", "Cluster":
+		default:
+			return nil, fmt.Errorf("CustomResourceDefinition %s: invalid scope %q: want Namespaced or Cluster", c.name(), scope)
 		}
 		for _, v := range c.Spec.Versions {
 			full := v.Schema.OpenAPIV3Schema
@@ -141,5 +171,28 @@ func CRDKinds(data []byte) ([]Kind, error) {
 	if !found {
 		return nil, ErrNoCRD
 	}
+	if err := CheckFactoryNames(kinds); err != nil {
+		return nil, err
+	}
 	return kinds, nil
+}
+
+// CheckFactoryNames returns an error when two different kinds of one
+// group/version would export factories with the same name (URL and Url both
+// give url). The same kind listed twice is left to the caller.
+func CheckFactoryNames(kinds []Kind) error {
+	type key struct{ group, version, name string }
+	seen := map[key]string{}
+	for _, k := range kinds {
+		id := key{k.Group, k.Version, factoryName(k.Kind)}
+		if prev, ok := seen[id]; ok && prev != k.Kind {
+			gv := k.Version
+			if k.Group != "" {
+				gv = k.Group + "/" + k.Version
+			}
+			return fmt.Errorf("kinds %s and %s of %s both get the factory name %q", prev, k.Kind, gv, id.name)
+		}
+		seen[id] = k.Kind
+	}
+	return nil
 }

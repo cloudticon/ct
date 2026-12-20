@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -212,5 +213,97 @@ func TestCRDKinds_RejectsUnsafeGroupAndVersion(t *testing.T) {
 	} {
 		_, err := CRDKinds(crdWith(c.group, c.version))
 		require.NoError(t, err, "%q %q", c.group, c.version)
+	}
+}
+
+func crdWithKind(kind string) []byte {
+	return []byte(`apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: things.x.io}
+spec:
+  group: x.io
+  names: {kind: ` + strconv.Quote(kind) + `}
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      schema: {openAPIV3Schema: {type: object}}
+`)
+}
+
+func TestCRDKinds_RejectsInvalidKind(t *testing.T) {
+	for _, kind := range []string{
+		"",
+		"my-kind",
+		"thing",
+		"Thing_",
+		"Thing.v2",
+		"X = 1; globalThis.pwned = true; export const y",
+		"Ünicode",
+	} {
+		_, err := CRDKinds(crdWithKind(kind))
+		require.Error(t, err, "%q", kind)
+		assert.NotErrorIs(t, err, ErrNoCRD)
+		assert.Contains(t, err.Error(), "things.x.io", "%q", kind)
+		assert.Contains(t, err.Error(), "invalid kind", "%q", kind)
+	}
+	for _, kind := range []string{"Thing", "URL", "V1Thing", "Function"} {
+		_, err := CRDKinds(crdWithKind(kind))
+		require.NoError(t, err, "%q", kind)
+	}
+}
+
+func TestCRDKinds_RejectsInvalidScope(t *testing.T) {
+	data := strings.Replace(string(crdWithKind("Thing")), "scope: Namespaced", "scope: Global", 1)
+	_, err := CRDKinds([]byte(data))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "things.x.io")
+	assert.Contains(t, err.Error(), `invalid scope "Global"`)
+
+	for _, scope := range []string{"Namespaced", "Cluster"} {
+		data := strings.Replace(string(crdWithKind("Thing")), "scope: Namespaced", "scope: "+scope, 1)
+		kinds, err := CRDKinds([]byte(data))
+		require.NoError(t, err, scope)
+		assert.Equal(t, scope, kinds[0].Scope)
+	}
+}
+
+func TestCRDKinds_DuplicateFactoryName(t *testing.T) {
+	data := string(crdWithKind("URL")) + "---\n" + strings.Replace(string(crdWithKind("Url")), "things.x.io", "urls.x.io", 1)
+	_, err := CRDKinds([]byte(data))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "URL")
+	assert.Contains(t, err.Error(), "Url")
+	assert.Contains(t, err.Error(), `"url"`)
+}
+
+func TestCRDKinds_ReservedWordKinds(t *testing.T) {
+	kinds, err := CRDKinds(readCRD(t, "reserved-kinds.yaml"))
+	require.NoError(t, err)
+	require.Len(t, kinds, 2)
+	got := string(Module(kinds, "// h", "", nil))
+	assert.Contains(t, got, "export const function_ = /* @__PURE__ */ resource(\"pkg.crossplane.io/v1\", \"Function\",")
+	assert.Contains(t, got, "export const package_ = /* @__PURE__ */ resource(\"pkg.crossplane.io/v1\", \"Package\",")
+}
+
+func TestFactoryName_ReservedWords(t *testing.T) {
+	for kind, want := range map[string]string{
+		"ConfigMap": "configMap",
+		"CSIDriver": "csiDriver",
+		"URL":       "url",
+		"Function":  "function_",
+		"Package":   "package_",
+		"Class":     "class_",
+		"Delete":    "delete_",
+		"Enum":      "enum_",
+		"Interface": "interface_",
+		"Await":     "await_",
+		"Arguments": "arguments_",
+		"Eval":      "eval_",
+		"NULL":      "null_",
+		"Functions": "functions",
+		"Packages":  "packages",
+	} {
+		assert.Equal(t, want, factoryName(kind), kind)
 	}
 }

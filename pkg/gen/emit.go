@@ -282,7 +282,9 @@ func quote(s string) string {
 
 // factoryName turns a kind into its factory's name: the leading run of
 // capitals is lowercased, except its last capital when a lowercase letter
-// follows it (CSIDriver → csiDriver, ConfigMap → configMap, URL → url).
+// follows it (CSIDriver → csiDriver, ConfigMap → configMap, URL → url). A
+// name that is a JavaScript reserved word gets a "_" suffix (Function →
+// function_, Package → package_).
 func factoryName(kind string) string {
 	n := 0
 	for n < len(kind) && kind[n] >= 'A' && kind[n] <= 'Z' {
@@ -291,5 +293,26 @@ func factoryName(kind string) string {
 	if n > 1 && n < len(kind) && kind[n] >= 'a' && kind[n] <= 'z' {
 		n--
 	}
-	return strings.ToLower(kind[:n]) + kind[n:]
+	name := strings.ToLower(kind[:n]) + kind[n:]
+	if reservedWords[name] {
+		name += "_"
+	}
+	return name
+}
+
+// reservedWords are the names a factory cannot have: the ES2022 reserved
+// words, including those reserved only in strict mode and in modules (the
+// generated files are modules), plus arguments and eval.
+var reservedWords = map[string]bool{
+	"await": true, "break": true, "case": true, "catch": true, "class": true,
+	"const": true, "continue": true, "debugger": true, "default": true,
+	"delete": true, "do": true, "else": true, "enum": true, "export": true,
+	"extends": true, "false": true, "finally": true, "for": true,
+	"function": true, "if": true, "implements": true, "import": true,
+	"in": true, "instanceof": true, "interface": true, "let": true,
+	"new": true, "null": true, "package": true, "private": true,
+	"protected": true, "public": true, "return": true, "static": true,
+	"super": true, "switch": true, "this": true, "throw": true, "true": true,
+	"try": true, "typeof": true, "var": true, "void": true, "while": true,
+	"with": true, "yield": true, "arguments": true, "eval": true,
 }
