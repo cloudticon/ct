@@ -43,7 +43,9 @@ var knownExtensions = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".m
 //   - a package specifier becomes the absolute path of the file it loads in
 //     the package directory resolve returns, without a .ts extension. When
 //     resolve reports the package unavailable, the specifier is left as is
-//     and listed in missing.
+//     and listed in missing. A path that cannot stand in a string literal
+//     unescaped (quotes, backslashes, line terminators) is left as written
+//     and not listed.
 //
 // segs cover the whole transformed text: Verbatim spans between Alias spans
 // over the rewritten specifiers.
@@ -68,6 +70,12 @@ func Rewrite(file string, src []byte, resolve func(url string) (string, bool)) (
 				continue
 			}
 			repl = filepath.ToSlash(strings.TrimSuffix(engine.ResolveFilePath(pkgDir, subPath), ".ts"))
+			if !safeInStringLiteral(repl) {
+				// Escaping would shift the mapped offsets; the import stays
+				// unresolved rather than reported missing, which would only
+				// download the package again.
+				continue
+			}
 		}
 		if repl == "" || repl == spec.Path {
 			continue
@@ -85,6 +93,13 @@ func Rewrite(file string, src []byte, resolve func(url string) (string, bool)) (
 		b.Write(src[orig:])
 	}
 	return b.String(), segs, missing
+}
+
+// safeInStringLiteral reports whether s can stand between the quotes of a
+// TypeScript string literal as it is: no quote, backslash or line
+// terminator.
+func safeInStringLiteral(s string) bool {
+	return !strings.ContainsAny(s, "\"'\\\n\r\u2028\u2029")
 }
 
 func isRelative(spec string) bool {

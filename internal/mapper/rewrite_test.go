@@ -3,6 +3,8 @@ package mapper_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -187,4 +189,24 @@ func TestRewrite_EmptySource(t *testing.T) {
 	assert.Empty(t, text)
 	assert.Empty(t, segs)
 	assert.Empty(t, missing)
+}
+
+func TestRewrite_PackagePathUnsafeInStringLiteral(t *testing.T) {
+	names := []string{`a"b`, "a'b", "a\nb", "a\rb", "a\u2028b"}
+	if runtime.GOOS != "windows" {
+		names = append(names, `a\b`)
+	}
+	for _, name := range names {
+		t.Run(strconv.Quote(name), func(t *testing.T) {
+			pkg := filepath.Join(t.TempDir(), name, "r@v1")
+			resolve := func(string) (string, bool) { return pkg, true }
+			src := []byte(`import { x } from "https://github.com/o/r@v1";`)
+
+			text, segs, missing := mapper.Rewrite(filepath.Join(t.TempDir(), "main.ct"), src, resolve)
+
+			assert.Equal(t, string(src), text, "specifier left as written")
+			assert.Empty(t, missing, "not reported missing: downloading would not help")
+			assert.Equal(t, string(src), reconstruct(t, src, text, segs))
+		})
+	}
 }
