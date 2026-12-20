@@ -43,6 +43,11 @@ type Transpiler struct {
 	roots map[string]bool
 	// inputs are the real paths of the files the last Bundle loaded.
 	inputs map[string]bool
+	// requests are the package imports of the last Bundle; pkgURLs maps each
+	// resolved package directory to the URL that resolved to it, so an
+	// import can be attributed to the package it is in.
+	requests []packages.Request
+	pkgURLs  map[string]string
 }
 
 // MarkFresh records that a package URL was already re-downloaded in this run
@@ -68,7 +73,9 @@ func NewTranspiler(projectDir string) *Transpiler {
 
 // Bundle bundles entryPoint and its imports into one IIFE script with an
 // inline source map, so runtime errors point at .ct lines. Failures are
-// returned as diag.List with file:line:column positions.
+// returned as diag.List with file:line:column positions. A bundle that
+// would load one package from two directories (two versions) fails with
+// version-conflict.
 func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	absEntry, err := filepath.Abs(entryPoint)
 	if err != nil {
@@ -79,6 +86,7 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 		baseDir = filepath.Dir(absEntry)
 	}
 	t.resetRoots()
+	t.resetRequests()
 	if t.Root != "" {
 		t.addRoot(t.Root)
 	} else {
@@ -93,7 +101,48 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 	if len(result.OutputFiles) == 0 {
 		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
 	}
+	t.mu.Lock()
+	conflicts := packages.Conflicts(t.requests)
+	t.mu.Unlock()
+	if len(conflicts) > 0 {
+		return "", conflicts
+	}
 	return string(result.OutputFiles[0].Contents), nil
+}
+
+func (t *Transpiler) resetRequests() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.requests = nil
+	t.pkgURLs = map[string]string{}
+}
+
+// recordRequest notes that importer (a file path) asked for url and got
+// pkgDir. The importer is named by the package whose directory holds it,
+// the innermost one, or packages.MainPackage.
+func (t *Transpiler) recordRequest(url, pkgDir, importer string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pkgURLs == nil {
+		t.pkgURLs = map[string]string{}
+	}
+	by, byDir := packages.MainPackage, ""
+	for dir, u := range t.pkgURLs {
+		rel, err := filepath.Rel(dir, importer)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		if len(dir) > len(byDir) || (len(dir) == len(byDir) && dir < byDir) {
+			by, byDir = u, dir
+		}
+	}
+	if ref, err := cache.ParsePackageURL(by); err == nil {
+		by = ref.Display()
+	}
+	if _, ok := t.pkgURLs[pkgDir]; !ok {
+		t.pkgURLs[pkgDir] = url
+	}
+	t.requests = append(t.requests, packages.Request{URL: url, Dir: pkgDir, Importer: by})
 }
 
 func (t *Transpiler) buildOptions(entry, baseDir string) api.BuildOptions {
@@ -214,6 +263,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
+					t.recordRequest(args.Path, pkgDir, args.Importer)
 					return api.OnResolveResult{
 						Path: ResolveFilePath(pkgDir, ""),
 					}, nil
@@ -244,6 +294,7 @@ func (t *Transpiler) urlResolverPlugin() api.Plugin {
 						return resolveFailure(err)
 					}
 					t.addRoot(pkgDir)
+					t.recordRequest(url, pkgDir, args.Importer)
 
 					return api.OnResolveResult{
 						Path: ResolveFilePath(pkgDir, subPath),

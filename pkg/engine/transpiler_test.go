@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/cache"
@@ -676,4 +677,73 @@ func TestBundle_DirPackageCannotImportSiblingDir(t *testing.T) {
 	var list diag.List
 	require.ErrorAs(t, err, &list)
 	assert.Equal(t, diag.CodeImportOutsidePackage, list[0].Code)
+}
+
+// versionedCache serves each package version from files[ref.Display()].
+func versionedCache(t *testing.T, files map[string]string) *cache.Cache {
+	t.Helper()
+	var mu sync.Mutex
+	commits := map[string]string{} // one distinct commit per version
+	return &cache.Cache{
+		Dir: t.TempDir(),
+		Fetcher: func(ref *cache.PackageRef, commit, dir string) (string, error) {
+			src, ok := files[ref.Display()]
+			require.True(t, ok, "unexpected fetch of %s", ref.Display())
+			writeTS(t, dir, "index.ts", src)
+			mu.Lock()
+			defer mu.Unlock()
+			if commits[ref.Display()] == "" {
+				commits[ref.Display()] = strings.Repeat(string("abcdef0123456789"[len(commits)]), 40)
+			}
+			return commits[ref.Display()], nil
+		},
+	}
+}
+
+func TestBundle_VersionConflict(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { lib } from "github.com/o/lib@v1.0.0";
+import { kind } from "github.com/o/k8s@v1.35.0";
+console.log(lib, kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/lib@v1.0.0":  `import { kind } from "github.com/o/k8s@v1.33.2"; export const lib = kind;`,
+		"github.com/o/k8s@v1.33.2": `export const kind = "old";`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.Len(t, list, 1)
+	assert.Equal(t, diag.CodeVersionConflict, list[0].Code)
+	assert.Equal(t, "package github.com/o/k8s is imported at 2 versions: v1.33.2 (by github.com/o/lib@v1.0.0), v1.35.0 (by main package)", list[0].Message)
+}
+
+func TestBundle_SameVersionTwiceIsNoConflict(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "main.ct", `import { lib } from "github.com/o/lib@v1.0.0";
+import { kind } from "https://github.com/o/k8s@v1.35.0";
+console.log(lib, kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/lib@v1.0.0":  `import { kind } from "github.com/o/k8s@v1.35.0"; export const lib = kind;`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "main.ct"))
+	require.NoError(t, err)
+}
+
+func TestBundle_ConflictRequestsResetPerBundle(t *testing.T) {
+	dir := t.TempDir()
+	writeTS(t, dir, "a.ct", `import { kind } from "github.com/o/k8s@v1.33.2"; console.log(kind);`)
+	writeTS(t, dir, "b.ct", `import { kind } from "github.com/o/k8s@v1.35.0"; console.log(kind);`)
+	tr := engine.NewTranspiler(dir)
+	tr.Cache = versionedCache(t, map[string]string{
+		"github.com/o/k8s@v1.33.2": `export const kind = "old";`,
+		"github.com/o/k8s@v1.35.0": `export const kind = "new";`,
+	})
+	_, err := tr.Bundle(filepath.Join(dir, "a.ct"))
+	require.NoError(t, err)
+	_, err = tr.Bundle(filepath.Join(dir, "b.ct"))
+	require.NoError(t, err)
 }

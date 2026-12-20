@@ -34,6 +34,7 @@ func TestCodes_Stable(t *testing.T) {
 		"CodeLockMismatch":         "lock-mismatch",
 		"CodePackageHashMismatch":  "package-hash-mismatch",
 		"CodeCTVersionMismatch":    "ct-version-mismatch",
+		"CodeVersionConflict":      "version-conflict",
 	}, map[string]string{
 		"CodeError":                diag.CodeError,
 		"CodeSyntax":               diag.CodeSyntax,
@@ -58,5 +59,6 @@ func TestCodes_Stable(t *testing.T) {
 		"CodeLockMismatch":         diag.CodeLockMismatch,
 		"CodePackageHashMismatch":  diag.CodePackageHashMismatch,
 		"CodeCTVersionMismatch":    diag.CodeCTVersionMismatch,
+		"CodeVersionConflict":      diag.CodeVersionConflict,
 	})
 }
