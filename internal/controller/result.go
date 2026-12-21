@@ -57,12 +57,14 @@ func readOutcome(logs []byte, pod *corev1.Pod) Outcome {
 	return out
 }
 
+// formatDiagnostic is "<file>:<line>:<column> <code>: <message>", each part
+// capped (the diagnostics come from the package image).
 func formatDiagnostic(d diag.Diagnostic) string {
-	msg := d.Code + ": " + d.Message
+	msg := truncate(d.Code, maxFieldBytes) + ": " + truncate(d.Message, maxDiagnosticMessageBytes)
 	if d.File == "" {
 		return msg
 	}
-	return fmt.Sprintf("%s:%d:%d %s", d.File, d.Line, d.Column, msg)
+	return truncate(fmt.Sprintf("%s:%d:%d %s", truncate(d.File, maxFieldBytes), d.Line, d.Column, msg), maxMessageBytes)
 }
 
 // bareDigest matches an imageID that is only a digest, as containerd can
@@ -128,7 +130,7 @@ func sortedDiagnostics(p rendercontract.Payload) []diag.Diagnostic {
 }
 
 // diagnosticsFor converts the payload diagnostics for the status: sorted by
-// (file, line, column, code) and capped at 20.
+// (file, line, column, code), capped at 20, each field length-capped.
 func diagnosticsFor(p rendercontract.Payload) []v1alpha1.Diagnostic {
 	ds := sortedDiagnostics(p)
 	if len(ds) > maxStatusDiagnostics {
@@ -136,7 +138,13 @@ func diagnosticsFor(p rendercontract.Payload) []v1alpha1.Diagnostic {
 	}
 	out := make([]v1alpha1.Diagnostic, 0, len(ds))
 	for _, d := range ds {
-		out = append(out, v1alpha1.Diagnostic{Code: d.Code, File: d.File, Line: d.Line, Column: d.Column, Message: d.Message})
+		out = append(out, v1alpha1.Diagnostic{
+			Code:    truncate(d.Code, maxFieldBytes),
+			File:    truncate(d.File, maxFieldBytes),
+			Line:    d.Line,
+			Column:  d.Column,
+			Message: truncate(d.Message, maxDiagnosticMessageBytes),
+		})
 	}
 	return out
 }

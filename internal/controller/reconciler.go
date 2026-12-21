@@ -386,7 +386,7 @@ func (r *Reconciler) finishJob(ctx context.Context, rel *v1alpha1.CtRelease, job
 		r.fail(rel, job, out.Reason, out.Message)
 		if !isRestoreJob(job) {
 			rel.Status.Diagnostics = diagnosticsFor(out.Payload)
-			rel.Status.CT = out.Payload.CT
+			rel.Status.CT = truncate(out.Payload.CT, maxFieldBytes)
 		}
 	default:
 		r.fail(rel, job, out.Reason, out.Message)
@@ -473,7 +473,7 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 	} else {
 		r.setRendered(rel, metav1.ConditionTrue, v1alpha1.ReasonRendered, "rendered "+art.Revision)
 		rel.Status.LastRenderedImage = image
-		rel.Status.CT = out.Payload.CT
+		rel.Status.CT = truncate(out.Payload.CT, maxFieldBytes)
 		rel.Status.Diagnostics = nil
 		// The current spec is published: a pending rerender is satisfied.
 		r.clearRerender(rel)
@@ -584,7 +584,7 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 	if err := r.startRender(ctx, rel, fmt.Sprintf("%d-%d", rel.Generation, next)); err != nil {
 		// Show why nothing renders; the returned error makes
 		// controller-runtime retry with backoff.
-		r.setRendered(rel, metav1.ConditionUnknown, v1alpha1.ReasonProgressing, truncate("starting the render failed: "+err.Error(), maxMessageBytes))
+		r.setRendered(rel, metav1.ConditionUnknown, v1alpha1.ReasonProgressing, "starting the render failed: "+err.Error())
 		return ctrl.Result{}, err
 	}
 	r.clearRerender(rel)
@@ -679,12 +679,15 @@ func (r *Reconciler) now() time.Time {
 	return now().UTC().Truncate(time.Second)
 }
 
+// setCondition sets a condition of rel at its current generation; the
+// message is capped at maxMessageBytes (it can carry text from the render,
+// the kubelet or a Kustomization).
 func (r *Reconciler) setCondition(rel *v1alpha1.CtRelease, typ string, status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&rel.Status.Conditions, metav1.Condition{
 		Type:               typ,
 		Status:             status,
 		Reason:             reason,
-		Message:            message,
+		Message:            truncate(message, maxMessageBytes),
 		ObservedGeneration: rel.Generation,
 		LastTransitionTime: metav1.NewTime(r.now()),
 	})
@@ -714,8 +717,9 @@ func (r *Reconciler) emitEvents(rel *v1alpha1.CtRelease, before *v1alpha1.CtRele
 	}
 }
 
+// event records an Event on rel; the message is capped at maxMessageBytes.
 func (r *Reconciler) event(rel *v1alpha1.CtRelease, kind, reason, message string) {
 	if r.Recorder != nil {
-		r.Recorder.Event(rel, kind, reason, message)
+		r.Recorder.Event(rel, kind, reason, truncate(message, maxMessageBytes))
 	}
 }

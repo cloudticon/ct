@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1508,5 +1509,58 @@ func TestReconcileLongName(t *testing.T) {
 	lg, ok := e.configMap(lastGoodName(rel.Name))
 	if !ok || lg.Labels[LabelRelease] != releaseLabel(rel.Name) {
 		t.Fatalf("last-good %+v", lg)
+	}
+}
+
+// TestReconcileCapsUntrustedText: text from the render reaches the status
+// and events only capped, so the status update cannot fail on its size.
+func TestReconcileCapsUntrustedText(t *testing.T) {
+	e := newTestEnv(t, newRelease())
+	e.reconcile()
+	failed := rendercontract.Payload{OK: false, CT: strings.Repeat("v", 5000), Diagnostics: diag.List{
+		{Code: strings.Repeat("c", 5000), File: strings.Repeat("f", 5000), Line: 1, Column: 1, Message: strings.Repeat("m", 100000)},
+	}}
+	e.finishJob(e.onlyJob(), jobLogs(t, failed), testDigest)
+	e.reconcile()
+	rel := e.release()
+	wantCond(t, rel, v1alpha1.ConditionRendered, metav1.ConditionFalse, v1alpha1.ReasonRenderFailed)
+	for _, c := range rel.Status.Conditions {
+		if len(c.Message) > maxMessageBytes {
+			t.Fatalf("%s message is %d bytes", c.Type, len(c.Message))
+		}
+	}
+	d := rel.Status.Diagnostics[0]
+	if len(d.Message) > maxDiagnosticMessageBytes || len(d.File) > maxFieldBytes || len(d.Code) > maxFieldBytes || len(rel.Status.CT) > maxFieldBytes {
+		t.Fatalf("diagnostic sizes: message %d, file %d, code %d, ct %d", len(d.Message), len(d.File), len(d.Code), len(rel.Status.CT))
+	}
+	for _, ev := range e.drainEvents() {
+		if len(ev) > maxMessageBytes+100 {
+			t.Fatalf("event of %d bytes", len(ev))
+		}
+	}
+}
+
+func TestReconcileCapsPolicyViolations(t *testing.T) {
+	e := newTestEnv(t, newRelease())
+	e.reconcile()
+	p := rendercontract.Payload{OK: true}
+	for i := 0; i < 600; i++ {
+		p.Files = append(p.Files, rendercontract.File{
+			Name:    fmt.Sprintf("v1-ConfigMap-cm-%03d.yaml", i),
+			Content: fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-%03d\n  namespace: other\n", i),
+		})
+	}
+	e.finishJob(e.onlyJob(), jobLogs(t, p), testDigest)
+	e.reconcile()
+	rel := e.release()
+	wantCond(t, rel, v1alpha1.ConditionRendered, metav1.ConditionFalse, v1alpha1.ReasonPolicyViolation)
+	msg := cond(rel, v1alpha1.ConditionRendered).Message
+	if len(msg) > maxMessageBytes || !strings.Contains(msg, "more") || !strings.HasPrefix(msg, `ConfigMap/cm-000: namespace "other"`) {
+		t.Fatalf("message (%d bytes) %q", len(msg), msg)
+	}
+	for _, ev := range e.drainEvents() {
+		if len(ev) > maxMessageBytes+100 {
+			t.Fatalf("event of %d bytes", len(ev))
+		}
 	}
 }

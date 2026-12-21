@@ -14,8 +14,9 @@ const (
 	maxMessageBytes = 1024
 	// maxDiagnosticMessageBytes caps the message of one status diagnostic.
 	maxDiagnosticMessageBytes = 512
-	// maxFileBytes caps the file of one status diagnostic.
-	maxFileBytes = 256
+	// maxFieldBytes caps a short field: the file and code of a status
+	// diagnostic, the ct version.
+	maxFieldBytes = 256
 )
 
 const ellipsis = "…"
@@ -50,11 +51,11 @@ func joinCapped(items []string, sep string, max int) string {
 		}
 		more := fmt.Sprintf("%s… and %d more", sep, len(items)-i-1)
 		if b.Len()+len(it)+len(more) > max {
-			rest := fmt.Sprintf("%s… and %d more", sep, len(items)-i)
 			if i == 0 {
-				return truncate(items[0], max-len(rest)) + rest
+				// The first item is shown in part.
+				return truncate(items[0], max-len(more)) + more
 			}
-			return b.String() + rest
+			return b.String() + fmt.Sprintf("%s… and %d more", sep, len(items)-i)
 		}
 		b.WriteString(it)
 	}

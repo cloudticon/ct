@@ -25,7 +25,9 @@ type PolicyError struct {
 	Violations []string
 }
 
-func (e *PolicyError) Error() string { return strings.Join(e.Violations, "; ") }
+// Error lists the violations, capped at maxMessageBytes: the output is
+// untrusted and the message goes to the CtRelease status.
+func (e *PolicyError) Error() string { return joinCapped(e.Violations, "; ", maxMessageBytes) }
 
 // artifactFileName is the shape of a file name the controller publishes: one
 // path segment, no leading dot, ending in .yaml. The underscore is allowed
