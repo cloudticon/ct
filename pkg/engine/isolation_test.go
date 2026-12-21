@@ -54,7 +54,7 @@ func TestRender_GlobalsArePinned(t *testing.T) {
 		}
 	}
 	sort.Strings(extra)
-	assert.Equal(t, []string{"Release", "Values", "__ct_resources", "hashedName"}, extra)
+	assert.Equal(t, []string{"Release", "Values", "__ct_registerSchema", "__ct_resources", "hashedName"}, extra)
 }
 
 func splitComma(s string) []string {
