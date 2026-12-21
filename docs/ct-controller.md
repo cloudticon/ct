@@ -24,6 +24,8 @@ Every release publishes `ct-controller.yaml` (CRD, namespace, RBAC, Service, Net
 kubectl apply -f https://github.com/cloudticon/ct/releases/download/v0.1.0-beta.5/ct-controller.yaml
 ```
 
+Maintainers: GHCR creates a new package private, and the `org.opencontainers.image.source` label in `Dockerfile.controller` only links it to the repository. After the first tagged release the owner must check that the `ghcr.io/cloudticon/ct-controller` package is public (package settings), or `ct-system` will need a pull secret.
+
 With GitOps, commit that file to the cluster repository (for example `infrastructure/controllers/ct-controller.yaml`) and let Flux apply it. The same files are in [`deploy/controller`](../deploy/controller) (`kustomization.yaml` lists them); the image there is `:latest`, a release replaces it with its tag.
 
 The controller runs in `ct-system`, one replica. Flags (defaults in brackets): `--metrics-addr` (`:8080`), `--probe-addr` (`:8081`, `/healthz` and `/readyz`), `--artifact-addr` (`:9090`), `--artifact-dir` (`/data`), `--artifact-base-url` (`http://ct-controller.ct-system.svc.cluster.local:9090`), `--leader-elect` (`true`).
@@ -143,7 +145,7 @@ Flux must reach the controller's Service (`ct-system`, port 9090) from `flux-sys
 
 ## After a restart
 
-Artifacts live in an `emptyDir`. After every successful render the controller records the pinned image digest in `status.lastRenderedImage` and the values in a ConfigMap `<name>-ct-last-good`. On start it renders that last good state first, and only then the current spec, so the artifact is back even when the current spec is broken. Nothing is reconciled before this restore is done. The result is deterministic, so the artifact digest does not change and Flux applies nothing again. Until the restore Jobs finish, Flux cannot download the artifact and reports an error, but the cluster does not change.
+Artifacts live in an `emptyDir`. After every successful render the controller records the pinned image digest in `status.lastRenderedImage` and the values in a ConfigMap `<name>-ct-last-good`. On start it renders that last good state first, and only then the current spec, so the artifact is back even when the current spec is broken. Nothing is rendered before this restore pass is done (deleting a `CtRelease` is never held back); a release whose restore fails is retried with backoff and does not hold back the others. The result is deterministic, so the artifact digest does not change and Flux applies nothing again. Until the restore Jobs finish, Flux cannot download the artifact and reports an error, but the cluster does not change.
 
 ## Limits
 

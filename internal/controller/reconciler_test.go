@@ -1182,3 +1182,79 @@ func TestReconcileWaitsForReady(t *testing.T) {
 		t.Fatalf("%d Jobs after ready, want 1", len(jobs.Items))
 	}
 }
+
+func TestDeleteIsNotGatedByReady(t *testing.T) {
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	now := metav1.NewTime(t0)
+	rel.DeletionTimestamp = &now
+	e := newTestEnv(t, rel)
+	e.r.Ready = make(chan struct{}) // never closed
+
+	res := e.reconcile()
+	if res.RequeueAfter != 0 {
+		t.Fatalf("deletion requeued: %+v", res)
+	}
+	var got v1alpha1.CtRelease
+	err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "apps", Name: "meetme"}, &got)
+	if err == nil || !apierrors.IsNotFound(err) {
+		t.Fatalf("release not finalized while not ready: err=%v finalizers=%v", err, got.Finalizers)
+	}
+}
+
+func TestFailedRestoreOnlyBlocksItsRelease(t *testing.T) {
+	bad := newRelease() // apps/meetme
+	bad.Finalizers = []string{FinalizerArtifact}
+	bad.Status.LastRenderedImage = "ghcr.io/krs2k/meetme-ct@" + testDigest
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		Data:       map[string]string{"values.yaml": "a: 1\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
+	}
+	other := newRelease()
+	other.Name, other.Namespace, other.UID = "other", "ns2", types.UID("uid-2")
+
+	failJobs := true
+	e := newTestEnvWith(t, &interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*batchv1.Job); ok && obj.GetNamespace() == "apps" && failJobs {
+				return errors.New("quota exceeded")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}, bad, lastGood, other)
+	ready := make(chan struct{})
+	e.r.Ready = ready
+
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatalf("one failing release failed the pass: %v", err)
+	}
+	close(ready)
+
+	// The other release reconciles normally.
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "ns2", Name: "other"}}); err != nil {
+		t.Fatal(err)
+	}
+	var jobs batchv1.JobList
+	if err := e.c.List(e.ctx, &jobs, client.InNamespace("ns2")); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 1 {
+		t.Fatalf("%d Jobs for the unaffected release, want 1", len(jobs.Items))
+	}
+
+	// The failing one retries its restore and renders nothing meanwhile.
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "apps", Name: "meetme"}}); err == nil {
+		t.Fatal("reconcile of the failing release returned no error")
+	}
+	failJobs = false
+	e.reconcile()
+	if err := e.c.List(e.ctx, &jobs, client.InNamespace("apps")); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) == 0 {
+		t.Fatal("no Job after the restore recovered")
+	}
+	if e.r.restorePending(types.NamespacedName{Namespace: "apps", Name: "meetme"}) {
+		t.Fatal("restore still pending after success")
+	}
+}

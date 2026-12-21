@@ -1,5 +1,8 @@
 # The release workflow builds ./ct-controller (static, linux/amd64) first.
 FROM scratch
+LABEL org.opencontainers.image.source="https://github.com/cloudticon/ct" \
+      org.opencontainers.image.description="Renders CtRelease package images in the cluster and publishes them as Flux ExternalArtifacts" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY ct-controller /ct-controller
 USER 65532:65532
 ENTRYPOINT ["/ct-controller"]

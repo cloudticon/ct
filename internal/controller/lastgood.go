@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/cloudticon/ct/api/v1alpha1"
 )
@@ -101,23 +101,46 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 // a Job that renders that last good state again (pinned image and saved
 // values). The current spec of every such CtRelease is rendered again
 // afterwards. Call it once at startup, before the controller starts
-// reconciling.
+// reconciling. A restore that fails for one CtRelease does not fail the
+// pass: that release is retried by Reconcile and is not rendered before it
+// succeeds. Only a failure to list the CtReleases is returned.
 func (r *Reconciler) RestoreLastGood(ctx context.Context) error {
 	var list v1alpha1.CtReleaseList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return fmt.Errorf("list CtReleases: %w", err)
 	}
-	var errs []error
 	for i := range list.Items {
 		rel := &list.Items[i]
 		if rel.Status.LastRenderedImage == "" || rel.Spec.Suspend || !rel.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if err := r.restore(ctx, rel); err != nil {
-			errs = append(errs, fmt.Errorf("restore %s/%s: %w", rel.Namespace, rel.Name, err))
+			// Only this release waits: Reconcile retries its restore with
+			// backoff and renders nothing for it until that succeeds.
+			log.Log.Error(err, "restoring last good state failed", "release", client.ObjectKeyFromObject(rel))
+			r.markPendingRestore(client.ObjectKeyFromObject(rel), true)
 		}
 	}
-	return errors.Join(errs...)
+	return nil
+}
+
+func (r *Reconciler) markPendingRestore(key types.NamespacedName, pending bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !pending {
+		delete(r.pendingRestore, key)
+		return
+	}
+	if r.pendingRestore == nil {
+		r.pendingRestore = map[types.NamespacedName]bool{}
+	}
+	r.pendingRestore[key] = true
+}
+
+func (r *Reconciler) restorePending(key types.NamespacedName) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pendingRestore[key]
 }
 
 func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error {

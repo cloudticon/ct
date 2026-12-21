@@ -92,7 +92,8 @@ type Reconciler struct {
 	Now      func() time.Time
 	// Ready, when set, gates reconciling: until it is closed Reconcile does
 	// no work and asks to be called again. The controller closes it once
-	// RestoreLastGood is done. Nil means ready.
+	// RestoreLastGood is done. Deleting a CtRelease is never gated. Nil
+	// means ready.
 	Ready <-chan struct{}
 
 	mu sync.Mutex
@@ -100,6 +101,9 @@ type Reconciler struct {
 	// after their last good state was restored, even if it was rendered
 	// before the restart.
 	rerender map[types.NamespacedName]bool
+	// pendingRestore lists CtReleases whose last good state could not be
+	// restored at startup; Reconcile retries them before rendering.
+	pendingRestore map[types.NamespacedName]bool
 }
 
 // SetupWithManager watches CtReleases, their Jobs and the Kustomizations
@@ -117,6 +121,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile drives one CtRelease: render Jobs, artifact, status and events.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	rel := &v1alpha1.CtRelease{}
+	if err := r.Client.Get(ctx, req.NamespacedName, rel); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !rel.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalize(ctx, rel)
+	}
 	if r.Ready != nil {
 		select {
 		case <-r.Ready:
@@ -124,12 +135,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 	}
-	rel := &v1alpha1.CtRelease{}
-	if err := r.Client.Get(ctx, req.NamespacedName, rel); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if !rel.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, rel)
+	if key := client.ObjectKeyFromObject(rel); r.restorePending(key) && !rel.Spec.Suspend {
+		if err := r.restore(ctx, rel); err != nil {
+			return ctrl.Result{}, fmt.Errorf("restore last good state: %w", err)
+		}
+		r.markPendingRestore(key, false)
 	}
 	if rel.Spec.Suspend {
 		return ctrl.Result{}, nil
