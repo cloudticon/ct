@@ -90,6 +90,10 @@ type Reconciler struct {
 	Scope    ScopeFunc
 	Recorder record.EventRecorder
 	Now      func() time.Time
+	// Ready, when set, gates reconciling: until it is closed Reconcile does
+	// no work and asks to be called again. The controller closes it once
+	// RestoreLastGood is done. Nil means ready.
+	Ready <-chan struct{}
 
 	mu sync.Mutex
 	// rerender lists CtReleases whose current spec must be rendered again
@@ -113,6 +117,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile drives one CtRelease: render Jobs, artifact, status and events.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if r.Ready != nil {
+		select {
+		case <-r.Ready:
+		default:
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+	}
 	rel := &v1alpha1.CtRelease{}
 	if err := r.Client.Get(ctx, req.NamespacedName, rel); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)

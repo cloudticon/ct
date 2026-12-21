@@ -1148,3 +1148,37 @@ func TestRestoreLastGoodCurrentSpecRendered(t *testing.T) {
 		t.Fatalf("job %q, want a new render of the current spec", job.Name)
 	}
 }
+
+func TestReconcileWaitsForReady(t *testing.T) {
+	e := newTestEnv(t, newRelease())
+	ready := make(chan struct{})
+	e.r.Ready = ready
+
+	res := e.reconcile()
+	if res.RequeueAfter != time.Second {
+		t.Fatalf("RequeueAfter = %v, want 1s while not ready", res.RequeueAfter)
+	}
+	var jobs batchv1.JobList
+	if err := e.c.List(e.ctx, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("%d Jobs created before ready", len(jobs.Items))
+	}
+	var rel v1alpha1.CtRelease
+	if err := e.c.Get(e.ctx, types.NamespacedName{Namespace: "apps", Name: "meetme"}, &rel); err != nil {
+		t.Fatal(err)
+	}
+	if len(rel.Finalizers) != 0 || len(rel.Status.Conditions) != 0 {
+		t.Fatalf("release touched before ready: %+v", rel.ObjectMeta)
+	}
+
+	close(ready)
+	e.reconcile()
+	if err := e.c.List(e.ctx, &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 1 {
+		t.Fatalf("%d Jobs after ready, want 1", len(jobs.Items))
+	}
+}

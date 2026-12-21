@@ -58,3 +58,18 @@ jobs:
         with:
           name: ct-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ct-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }}
+
+  controller:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ct-controller
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -ldflags="-s -w -X main.version=dev-${{ github.sha }}" -o ct-controller ./cmd/ct-controller

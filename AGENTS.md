@@ -19,6 +19,10 @@ These are the same checks as `.github/workflows/build.yml`. Unit tests use a fak
 
 ```
 cmd/ct/              CLI entry point
+cmd/ct-controller/   in-cluster controller binary (CtRelease)
+api/v1alpha1/        CtRelease API types
+deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
+internal/controller/ CtRelease reconciler, artifact store, output policy
 internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)
 internal/mapper/     ct content-mapper (TypeScript 7 content mapper for editors)
@@ -35,6 +39,8 @@ pkg/sync/            `ct dev` file sync
 pkg/cache/           URL import cache
 pkg/lock/            ct.lock, content hash, lock/vendor/offline resolution
 pkg/release/         Release files (ct render)
+pkg/pkgimage/        `ct build`: reproducible package image, push and tarball
+pkg/rendercontract/  render contract v1: the result envelope of `ct contract render`
 pkg/packages/        import parsing and dependency sync
 docs/                user guides (index: docs/README.md)
 docs/rfc/            direction documents

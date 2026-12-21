@@ -1,0 +1,5 @@
+# The release workflow builds ./ct-controller (static, linux/amd64) first.
+FROM scratch
+COPY ct-controller /ct-controller
+USER 65532:65532
+ENTRYPOINT ["/ct-controller"]

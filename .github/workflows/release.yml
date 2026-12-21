@@ -57,3 +57,54 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: ct-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.suffix }}
+
+  controller-image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ct-controller
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -ldflags="-s -w -X main.version=${{ github.ref_name }}" -o ct-controller ./cmd/ct-controller
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.controller
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/cloudticon/ct-controller:${{ github.ref_name }}
+
+  controller-manifest:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble ct-controller.yaml
+        run: |
+          set -euo pipefail
+          : > ct-controller.yaml
+          for f in crd namespace rbac service networkpolicy deployment; do
+            if [ -s ct-controller.yaml ]; then echo "---" >> ct-controller.yaml; fi
+            sed -e '1{/^---$/d}' "deploy/controller/$f.yaml" | sed -e 's#ghcr.io/cloudticon/ct-controller:latest#ghcr.io/cloudticon/ct-controller:${{ github.ref_name }}#' >> ct-controller.yaml
+          done
+          grep -q "ct-controller:${{ github.ref_name }}" ct-controller.yaml
+          ! grep -q "ct-controller:latest" ct-controller.yaml
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ct-controller.yaml

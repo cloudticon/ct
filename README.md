@@ -586,6 +586,8 @@ In GitHub Actions, log in first (`--push` uses the docker config as `docker push
 - run: ct build --image ghcr.io/${{ github.repository }}-package --tag ${{ github.sha }} --set image=ghcr.io/${{ github.repository }}:${{ github.sha }} --push
 ```
 
+The image is rendered in the cluster by `ct-controller` (a `CtRelease` per application, the result applied by a Flux Kustomization). Installation, the `CtRelease` resource, status reasons and rollback are in [docs/ct-controller.md](docs/ct-controller.md).
+
 ## Development mode — `ct dev`
 
 Run live development workflows directly on cluster workloads from `dev.ct` (DevSpace-inspired):
@@ -764,7 +766,11 @@ Errors from `Bundle`, `Render` and `validate.Resources` are `diag.List` values: 
 
 ```
 cmd/ct/              CLI entry point
+cmd/ct-controller/   in-cluster controller for CtRelease (docs/ct-controller.md)
+api/v1alpha1/        CtRelease API types
+deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
 internal/
+  controller/        CtRelease reconciler, artifact store and HTTP server
   cli/               commands
   dev/               ct dev runner
   mapper/            ct content-mapper (TypeScript 7 content mapper for editors)
