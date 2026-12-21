@@ -287,3 +287,33 @@ func TestRender_SkipsUnparseableYAMLInDirectories(t *testing.T) {
 	})
 	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", filepath.Join(root, "rendered")))
 }
+
+func TestRenderPackageExplicitValues(t *testing.T) {
+	dir := t.TempDir()
+	extra := t.TempDir()
+	files := map[string]string{
+		filepath.Join(dir, "main.ct"): `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "cfg" },
+  data: { a: String(Values.a), b: String(Values.b), c: String(Values.c) } });`,
+		filepath.Join(dir, "values.json"): `{"a":1,"b":1}`,
+		filepath.Join(extra, "b.json"):    `{"b":2}`,
+		filepath.Join(extra, "c.json"):    `{"c":3}`,
+	}
+	for p, body := range files {
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	}
+
+	out, err := renderPackage(dir, packageRender{
+		name:        "app",
+		namespace:   "prod",
+		packageRef:  "pkg",
+		valuesFiles: []string{filepath.Join(dir, "values.json"), filepath.Join(extra, "b.json"), filepath.Join(extra, "c.json")},
+	})
+	require.NoError(t, err)
+	cm := string(out["v1-ConfigMap-cfg.yaml"])
+	assert.Contains(t, cm, "a: \"1\"")
+	assert.Contains(t, cm, "b: \"2\"")
+	assert.Contains(t, cm, "c: \"3\"")
+	assert.Contains(t, cm, "ct.cloudticon.com/package: pkg")
+	assert.Contains(t, cm, "ct.cloudticon.com/release: prod/app")
+	assert.Contains(t, string(out["kustomization.yaml"]), "v1-ConfigMap-cfg.yaml")
+}

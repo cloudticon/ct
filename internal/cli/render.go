@@ -170,6 +170,39 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 		return nil, diag.List{{Code: diag.CodeInvalidRelease, Message: fmt.Sprintf("spec.package %s has no main.ct", r.Spec.Package),
 			Hint: "spec.package is the package directory, relative to the release file"}}
 	}
+	return renderPackage(pkgDir, packageRender{
+		name:            r.Metadata.Name,
+		namespace:       r.Metadata.Namespace,
+		packageRef:      filepath.ToSlash(r.Spec.Package),
+		valuesFiles:     r.ValuesFiles(),
+		allowSecretData: r.Spec.AllowSecretData,
+		locked:          opts.locked,
+		offline:         opts.offline,
+		annotateSource:  opts.annotateSource,
+	})
+}
+
+// packageRender is one package render: what renderRelease takes from a
+// Release file and what ct contract render takes from its flags.
+type packageRender struct {
+	name, namespace string
+	// packageRef is the ct.cloudticon.com/package annotation.
+	packageRef string
+	// valuesFiles is the complete, ordered list, lowest layer first; the
+	// package's own values file is not added.
+	valuesFiles     []string
+	allowSecretData bool
+	locked, offline bool
+	annotateSource  bool
+}
+
+// renderPackage renders the package in pkgDir to file name → content,
+// including kustomization.yaml.
+func renderPackage(pkgDir string, p packageRender) (map[string][]byte, error) {
+	if _, err := os.Stat(filepath.Join(pkgDir, "main.ct")); err != nil {
+		return nil, diag.List{{Code: diag.CodeInvalidRelease, Message: fmt.Sprintf("%s has no main.ct", pkgDir),
+			Hint: "the package directory holds main.ct"}}
+	}
 	// The GitOps path always pins the ct version, --locked or not.
 	f, err := lock.Read(pkgDir)
 	if err != nil {
@@ -182,17 +215,17 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 	var inputs []string
 	resources, where, err := renderWithOrigins(pkgDir, templateOpts{
 		inputs:      &inputs,
-		namespace:   r.Metadata.Namespace,
-		valuesFiles: r.ValuesFiles(),
-		releaseName: r.Metadata.Name,
+		namespace:   p.namespace,
+		valuesFiles: p.valuesFiles,
+		releaseName: p.name,
 		validate:    true,
-		locked:      opts.locked,
-		offline:     opts.offline,
+		locked:      p.locked,
+		offline:     p.offline,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if !r.Spec.AllowSecretData {
+	if !p.allowSecretData {
 		if err := checkSecretData(resources, where); err != nil {
 			return nil, err
 		}
@@ -201,9 +234,9 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	releaseRef := r.Metadata.Name
-	if r.Metadata.Namespace != "" {
-		releaseRef = r.Metadata.Namespace + "/" + r.Metadata.Name
+	releaseRef := p.name
+	if p.namespace != "" {
+		releaseRef = p.namespace + "/" + p.name
 	}
 
 	files := map[string][]byte{}
@@ -211,16 +244,16 @@ func renderRelease(r *release.Release, opts renderOpts) (map[string][]byte, erro
 	for _, res := range resources {
 		ann := map[string]string{
 			annotationRelease:     releaseRef,
-			annotationPackage:     filepath.ToSlash(r.Spec.Package),
+			annotationPackage:     p.packageRef,
 			annotationPackageHash: hash,
 		}
-		if opts.annotateSource {
+		if p.annotateSource {
 			if chain := where.of(res); len(chain) > 0 {
 				ann[annotationSource] = fmt.Sprintf("%s:%d:%d", chain[0].File, chain[0].Line, chain[0].Column)
 			}
 		}
 		annotate(res, ann)
-		name := objectFileName(res, r.Metadata.Namespace)
+		name := objectFileName(res, p.namespace)
 		if _, dup := files[name]; dup {
 			return nil, diag.List{{Code: diag.CodeDuplicate, Resource: manifest.Ref(res),
 				Message: fmt.Sprintf("two objects map to the file name %s", name),

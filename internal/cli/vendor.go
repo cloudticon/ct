@@ -85,24 +85,42 @@ func runVendor(cmd *cobra.Command, dir, out string, offline bool) error {
 		return err
 	}
 	if err := replaceDir(absOut, func(tmp string) error {
-		// Only what renders read travels into a GitOps repository, so a
-		// package can sit at the root of an application repository.
-		files, err := packageFiles(absDir, inputs)
-		if err != nil {
-			return err
-		}
-		if err := copyFiles(absDir, tmp, files); err != nil {
-			return err
-		}
-		if err := copyDeps(deps, filepath.Join(tmp, lock.VendorDir)); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(tmp, lock.VendoredMarker), []byte(vendorHeader), 0o644)
+		return writePackage(absDir, tmp, deps, inputs)
 	}); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "vendored the package and %d dependency(ies) into %s\n", len(deps), out)
 	return nil
+}
+
+// collectPackage writes the package in absDir to dst, an existing empty
+// directory the caller owns: the files renders read, its pinned dependencies
+// under vendor/ and the .ct-vendored marker. It checks the lock and the ct
+// version as ct vendor does.
+func collectPackage(absDir, dst string, offline bool) error {
+	deps, inputs, err := lockedPackages(absDir, filepath.Join(absDir, "main.ct"), offline)
+	if err != nil {
+		return err
+	}
+	return writePackage(absDir, dst, deps, inputs)
+}
+
+// writePackage is collectPackage for a lock already resolved by
+// lockedPackages (ct vendor needs the dependency count).
+func writePackage(absDir, dst string, deps []vendoredDep, inputs []string) error {
+	// Only what renders read travels into a GitOps repository, so a
+	// package can sit at the root of an application repository.
+	files, err := packageFiles(absDir, inputs)
+	if err != nil {
+		return err
+	}
+	if err := copyFiles(absDir, dst, files); err != nil {
+		return err
+	}
+	if err := copyDeps(deps, filepath.Join(dst, lock.VendorDir)); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dst, lock.VendoredMarker), []byte(vendorHeader), 0o644)
 }
 
 // vendoredDep is a pinned package and where its verified files are.

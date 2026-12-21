@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/cache"
+	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/lock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -243,4 +244,21 @@ func TestVendor_SelectedPinsShareOneCopy(t *testing.T) {
 	out, err := runCmd(t, "template", "demo", dir, "--offline")
 	require.NoError(t, err)
 	assert.Contains(t, out, "name: k8s-1.35.0-1.35.0")
+}
+
+func TestCollectPackage_WritesPackageDepsAndMarker(t *testing.T) {
+	dir := lockedProject(t, map[string]string{"acme/lib": `export const name = "x";`})
+	dst := t.TempDir()
+	require.NoError(t, collectPackage(dir, dst, false))
+	for _, f := range []string{"main.ct", lock.FileName, lock.VendoredMarker, "vendor/github.com/acme/lib@main/index.ts"} {
+		assert.FileExists(t, filepath.Join(dst, f))
+	}
+}
+
+func TestCollectPackage_NeedsLock(t *testing.T) {
+	dir := writeProject(t, lockedMain, map[string]string{"values.json": `{}`})
+	err := collectPackage(dir, t.TempDir(), false)
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	assert.Equal(t, diag.CodeLockMismatch, list[0].Code)
 }
