@@ -26,7 +26,7 @@ func testRelease() *v1alpha1.CtRelease {
 func TestRenderJobSecurity(t *testing.T) {
 	rel := testRelease()
 	rel.Spec.Timeout = &metav1.Duration{Duration: 90 * time.Second}
-	job := renderJob(rel, rel.Spec.Image, "meetme-values-1", "1")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "meetme-values-1", "1")
 	spec := job.Spec
 	pod := spec.Template.Spec
 
@@ -148,7 +148,7 @@ func assertControllerRef(t *testing.T, refs []metav1.OwnerReference, rel *v1alph
 
 func TestRenderJobGenerationAnnotation(t *testing.T) {
 	rel := testRelease()
-	job := renderJob(rel, rel.Spec.Image, "cm", "1")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "1")
 	if got := job.Annotations[AnnotationGeneration]; got != "7" {
 		t.Errorf("annotation %s = %q, want 7", AnnotationGeneration, got)
 	}
@@ -161,7 +161,7 @@ func TestRenderJobArgs(t *testing.T) {
 	rel := testRelease()
 	rel.Spec.ReleaseName = "custom"
 	image := "ghcr.io/krs2k/meetme-ct@sha256:abcd"
-	job := renderJob(rel, image, "cm", "2")
+	job := renderJob(rel, image, image, "cm", "2")
 	want := []string{
 		"--contract", "1", "--release-name", "custom", "--namespace", "apps",
 		"--values", "/ct/values/values.yaml", "--package-ref", image,
@@ -177,7 +177,7 @@ func TestRenderJobArgs(t *testing.T) {
 
 func TestRenderJobDefaultReleaseName(t *testing.T) {
 	rel := testRelease()
-	job := renderJob(rel, rel.Spec.Image, "cm", "1")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "1")
 	args := job.Spec.Template.Spec.Containers[0].Args
 	if args[3] != "meetme" {
 		t.Errorf("release name arg = %q, want meetme", args[3])
@@ -189,12 +189,12 @@ func TestRenderJobDefaultReleaseName(t *testing.T) {
 
 func TestRenderJobNoPullSecret(t *testing.T) {
 	rel := testRelease()
-	job := renderJob(rel, rel.Spec.Image, "cm", "1")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "1")
 	if n := len(job.Spec.Template.Spec.ImagePullSecrets); n != 0 {
 		t.Errorf("imagePullSecrets = %d, want 0", n)
 	}
 	rel.Spec.PullSecretRef = &corev1.LocalObjectReference{Name: "ghcr-pull"}
-	job = renderJob(rel, rel.Spec.Image, "cm", "1")
+	job = renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "1")
 	got := job.Spec.Template.Spec.ImagePullSecrets
 	if len(got) != 1 || got[0].Name != "ghcr-pull" {
 		t.Errorf("imagePullSecrets = %v", got)
@@ -204,7 +204,7 @@ func TestRenderJobNoPullSecret(t *testing.T) {
 func TestRenderJobNameLength(t *testing.T) {
 	rel := testRelease()
 	rel.Name = strings.Repeat("a", 60)
-	job := renderJob(rel, rel.Spec.Image, "cm", "12")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "12")
 	if len(job.Name) > 63 {
 		t.Errorf("job name length = %d (%s)", len(job.Name), job.Name)
 	}
@@ -215,7 +215,7 @@ func TestRenderJobNameLength(t *testing.T) {
 		t.Errorf("release label = %q", got)
 	}
 	// Different attempts stay distinct after truncation.
-	other := renderJob(rel, rel.Spec.Image, "cm", "13")
+	other := renderJob(rel, rel.Spec.Image, rel.Spec.Image, "cm", "13")
 	if other.Name == job.Name {
 		t.Error("attempts collide after truncation")
 	}

@@ -91,8 +91,11 @@ func jobName(release, attempt string) string {
 	return release + suffix
 }
 
-// renderJob builds the isolated Job that renders image for rel.
-func renderJob(rel *v1alpha1.CtRelease, image, cmName, attempt string) *batchv1.Job {
+// renderJob builds the isolated Job that renders image for rel. packageRef is
+// the reference written to the ct.cloudticon.com/package annotation of the
+// rendered objects: spec.image for a render of the spec, the reference of the
+// original render for a restore (which pulls image, the pinned digest).
+func renderJob(rel *v1alpha1.CtRelease, image, packageRef, cmName, attempt string) *batchv1.Job {
 	labels := map[string]string{
 		labelManagedBy: managedBy,
 		LabelRender:    "true",
@@ -111,7 +114,7 @@ func renderJob(rel *v1alpha1.CtRelease, image, cmName, attempt string) *batchv1.
 		ReleaseName: rel.EffectiveReleaseName(),
 		Namespace:   rel.Namespace,
 		ValuesFile:  rendercontract.ValuesFile,
-		PackageRef:  image,
+		PackageRef:  packageRef,
 	}.Argv()
 
 	backoff := int32(0)
@@ -199,4 +202,19 @@ func isolationPolicy(namespace string) *networkingv1.NetworkPolicy {
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 		},
 	}
+}
+
+// packageRefOf returns the --package-ref argument of a render Job, "" when
+// it has none.
+func packageRefOf(job *batchv1.Job) string {
+	if len(job.Spec.Template.Spec.Containers) == 0 {
+		return ""
+	}
+	args := job.Spec.Template.Spec.Containers[0].Args
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--package-ref" {
+			return args[i+1]
+		}
+	}
+	return ""
 }

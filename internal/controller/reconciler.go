@@ -431,9 +431,16 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 		return r.cleanupJob(ctx, job)
 	}
 	tag := imageTag(rel.Spec.Image)
+	ref := packageRefOf(job)
 	var values string
 	if restore {
+		// A restore renders the original reference at its pinned digest, so
+		// it gets the original revision and the same artifact back. A
+		// last-good state saved without the reference has only the digest.
 		tag = "restore"
+		if ref != "" && ref != job.Spec.Template.Spec.Containers[0].Image {
+			tag = imageTag(ref)
+		}
 		cm := &corev1.ConfigMap{}
 		if err := r.Client.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: jobValuesConfigMap(job)}, cm); err != nil {
 			return fmt.Errorf("read restore values: %w", err)
@@ -457,7 +464,7 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 	if err := r.upsertExternalArtifact(ctx, rel, art); err != nil {
 		return err
 	}
-	if err := r.saveLastGood(ctx, rel, values, image); err != nil {
+	if err := r.saveLastGood(ctx, rel, values, image, ref); err != nil {
 		return err
 	}
 	rel.Status.Artifact = &v1alpha1.ArtifactRef{Revision: art.Revision, Digest: art.Digest}
@@ -598,7 +605,7 @@ func (r *Reconciler) startRender(ctx context.Context, rel *v1alpha1.CtRelease, a
 	if err := r.updateMeta(ctx, rel); err != nil {
 		return err
 	}
-	if err := r.createRenderJob(ctx, rel, rel.Spec.Image, values, attempt); err != nil {
+	if err := r.createRenderJob(ctx, rel, rel.Spec.Image, rel.Spec.Image, values, attempt); err != nil {
 		return err
 	}
 	rel.Status.LastAttemptedImage = rel.Spec.Image
@@ -609,12 +616,12 @@ func (r *Reconciler) startRender(ctx context.Context, rel *v1alpha1.CtRelease, a
 
 // createRenderJob creates the values ConfigMap and the render Job of one
 // attempt; objects left by an interrupted earlier try are reused.
-func (r *Reconciler) createRenderJob(ctx context.Context, rel *v1alpha1.CtRelease, image, values, attempt string) error {
+func (r *Reconciler) createRenderJob(ctx context.Context, rel *v1alpha1.CtRelease, image, packageRef, values, attempt string) error {
 	cm := renderConfigMap(rel, valuesConfigMapName(rel.Name, attempt), values)
 	if err := r.Client.Create(ctx, cm); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("create values ConfigMap: %w", err)
 	}
-	job := renderJob(rel, image, cm.Name, attempt)
+	job := renderJob(rel, image, packageRef, cm.Name, attempt)
 	job.Annotations[annotationAttempt] = attempt
 	job.Annotations[annotationStarted] = r.now().Format(time.RFC3339)
 	if err := r.Client.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {

@@ -20,8 +20,13 @@ import (
 )
 
 // lastGoodImageKey is the key of the pinned image reference in the last-good
-// ConfigMap; the values are under valuesKey.
-const lastGoodImageKey = "image"
+// ConfigMap, lastGoodRefKey the key of the image reference as the render saw
+// it (spec.image, written to the package annotation); the values are under
+// valuesKey.
+const (
+	lastGoodImageKey = "image"
+	lastGoodRefKey   = "ref"
+)
 
 func lastGoodName(release string) string { return release + "-ct-last-good" }
 
@@ -60,9 +65,9 @@ func pinnedRef(image, digest string) string {
 	return repo + "@" + digest
 }
 
-// saveLastGood records the values and pinned image of a successful render in
-// the <name>-ct-last-good ConfigMap.
-func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, values, image string) error {
+// saveLastGood records the values, pinned image and package reference of a
+// successful render in the <name>-ct-last-good ConfigMap.
+func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, values, image, ref string) error {
 	want := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            lastGoodName(rel.Name),
@@ -70,7 +75,7 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: rel.Name},
 			OwnerReferences: []metav1.OwnerReference{ownerRef(rel)},
 		},
-		Data: map[string]string{valuesKey: values, lastGoodImageKey: image},
+		Data: map[string]string{valuesKey: values, lastGoodImageKey: image, lastGoodRefKey: ref},
 	}
 	cur := &corev1.ConfigMap{}
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(want), cur)
@@ -171,7 +176,11 @@ func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error
 			return err
 		}
 		attempt := restorePrefix + strconv.FormatInt(rel.Generation, 10)
-		if err := r.createRenderJob(ctx, rel, image, cm.Data[valuesKey], attempt); err != nil {
+		ref := cm.Data[lastGoodRefKey]
+		if ref == "" {
+			ref = image
+		}
+		if err := r.createRenderJob(ctx, rel, image, ref, cm.Data[valuesKey], attempt); err != nil {
 			return err
 		}
 	}

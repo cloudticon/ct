@@ -373,7 +373,8 @@ func TestReconcileHappyPath(t *testing.T) {
 	if !ok {
 		t.Fatal("last-good ConfigMap missing")
 	}
-	if lg.Data["image"] != "ghcr.io/krs2k/meetme-ct@"+testDigest || lg.Data["values.yaml"] != cm.Data["values.yaml"] {
+	if lg.Data["image"] != "ghcr.io/krs2k/meetme-ct@"+testDigest || lg.Data["ref"] != "ghcr.io/krs2k/meetme-ct:main-abc" ||
+		lg.Data["values.yaml"] != cm.Data["values.yaml"] {
 		t.Fatalf("last-good %v", lg.Data)
 	}
 	if refs := lg.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != "uid-1" {
@@ -962,6 +963,62 @@ func TestRestoreLastGood(t *testing.T) {
 	}
 }
 
+// TestRestoreLastGoodSameArtifact checks that a restore gives back the
+// artifact of the original render: the same package reference in the
+// rendered objects (so the same bytes) and the same revision, so Flux applies
+// nothing again after a restart.
+func TestRestoreLastGoodSameArtifact(t *testing.T) {
+	rel := newRelease()
+	rel.Generation = 3
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "3-1"}
+	rel.Spec.Image = "ghcr.io/krs2k/meetme-ct:main-broken"
+	rel.Status = v1alpha1.CtReleaseStatus{
+		ObservedGeneration: 3,
+		LastRenderedImage:  "ghcr.io/krs2k/meetme-ct@" + testDigest,
+		Conditions: []metav1.Condition{{
+			Type: v1alpha1.ConditionRendered, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonRenderFailed,
+			Message: "boom", ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(t0.Add(-time.Hour)),
+		}},
+	}
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		Data: map[string]string{
+			"values.yaml": "replicas: 2\n",
+			"image":       "ghcr.io/krs2k/meetme-ct@" + testDigest,
+			"ref":         "ghcr.io/krs2k/meetme-ct:main-abc",
+		},
+	}
+	e := newTestEnv(t, rel, lastGood)
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	job := e.onlyJob()
+	if img := job.Spec.Template.Spec.Containers[0].Image; img != "ghcr.io/krs2k/meetme-ct@"+testDigest {
+		t.Fatalf("restore must pull the pinned digest, got %q", img)
+	}
+	if ref := packageRefOf(job); ref != "ghcr.io/krs2k/meetme-ct:main-abc" {
+		t.Fatalf("restore --package-ref %q, want the reference of the original render", ref)
+	}
+
+	e.finishJob(job, jobLogs(t, okPayload()), testDigest)
+	e.reconcile()
+
+	ea, ok := e.externalArtifact()
+	if !ok {
+		t.Fatal("artifact not restored")
+	}
+	wantRev := "main-abc@" + testDigest + "/values@" + valuesHashOf("replicas: 2\n")
+	if rev, _, _ := unstructured.NestedString(ea.Object, "status", "artifact", "revision"); rev != wantRev {
+		t.Fatalf("restored revision %q, want the original %q", rev, wantRev)
+	}
+	lg, _ := e.configMap("meetme-ct-last-good")
+	if lg.Data["ref"] != "ghcr.io/krs2k/meetme-ct:main-abc" || lg.Data["image"] != "ghcr.io/krs2k/meetme-ct@"+testDigest {
+		t.Fatalf("last-good after the restore %v", lg.Data)
+	}
+}
+
 func TestRestoreLastGoodSkips(t *testing.T) {
 	noLastGood := newRelease()
 	noLastGood.Status.LastRenderedImage = "ghcr.io/krs2k/meetme-ct@" + testDigest
@@ -1033,7 +1090,7 @@ func TestReconcileUnseenJobNotDuplicated(t *testing.T) {
 	// A lagging cache: the Job of attempt 1-1 exists but List does not show it.
 	rel := inProgress()
 	cm := renderConfigMap(rel, "meetme-ct-values-1-1", "{}\n")
-	job := renderJob(rel, rel.Spec.Image, cm.Name, "1-1")
+	job := renderJob(rel, rel.Spec.Image, rel.Spec.Image, cm.Name, "1-1")
 	job.Annotations[annotationAttempt] = "1-1"
 	job.Annotations[annotationStarted] = t0.Format(time.RFC3339)
 	hide := true
