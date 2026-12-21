@@ -1749,3 +1749,23 @@ func TestPendingRestoreClearedOnDelete(t *testing.T) {
 		t.Fatal("a missing CtRelease left the pending restore or rerender")
 	}
 }
+
+// A NetworkPolicy that stays broken must not turn the retries into a loop:
+// every retry waits again, measured from the last attempt.
+func TestReconcileIsolationBrokenBackoffHolds(t *testing.T) {
+	policy := appPolicy("allow-egress", metav1.LabelSelector{}, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, []networkingv1.NetworkPolicyEgressRule{{}}, nil)
+	e := newTestEnv(t, newRelease(), policy)
+	e.reconcile()
+	for i := 1; i <= 10; i++ {
+		e.now = e.now.Add(retryDelay(i) + time.Second)
+		e.reconcile() // the retry: still broken
+		before := e.release().Annotations[annotationAttempt]
+		e.reconcile() // right after it: must wait, not retry again
+		if after := e.release().Annotations[annotationAttempt]; after != before {
+			t.Fatalf("retry %d: attempt moved from %s to %s without waiting", i, before, after)
+		}
+	}
+	if len(e.jobs()) != 0 {
+		t.Fatal("render Job started although the NetworkPolicy still opens render pods")
+	}
+}

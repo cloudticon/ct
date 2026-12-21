@@ -672,6 +672,12 @@ func (r *Reconciler) startRender(ctx context.Context, rel *v1alpha1.CtRelease, a
 		// Retried with backoff like a transient failure: the fix is in
 		// another NetworkPolicy, not in the spec.
 		r.setRendered(rel, metav1.ConditionFalse, v1alpha1.ReasonIsolationBroken, isolationMessage(breaches))
+		// The backoff is measured from LastTransitionTime, which an
+		// unchanged condition keeps: stamp it with this attempt, or the
+		// wait shrinks to nothing once retryDelay reaches its cap.
+		if c := meta.FindStatusCondition(rel.Status.Conditions, v1alpha1.ConditionRendered); c != nil {
+			c.LastTransitionTime = metav1.NewTime(r.now())
+		}
 		rel.Status.Diagnostics = nil
 		return nil
 	}
