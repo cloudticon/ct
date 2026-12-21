@@ -1,0 +1,157 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudticon/ct/api/v1alpha1"
+)
+
+// lastGoodImageKey is the key of the pinned image reference in the last-good
+// ConfigMap; the values are under valuesKey.
+const lastGoodImageKey = "image"
+
+func lastGoodName(release string) string { return release + "-ct-last-good" }
+
+// valuesHashOf is the hash of a values file in the form sha256:<hex>, the
+// same as valuesData computes for spec.values.
+func valuesHashOf(values string) string {
+	sum := sha256.Sum256([]byte(values))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// splitImage strips a trailing @digest from image and splits off the tag (the
+// part after the last ':' that follows the last '/').
+func splitImage(image string) (repo, tag string) {
+	if i := strings.Index(image, "@"); i >= 0 {
+		image = image[:i]
+	}
+	slash := strings.LastIndex(image, "/")
+	if colon := strings.LastIndex(image, ":"); colon > slash {
+		return image[:colon], image[colon+1:]
+	}
+	return image, ""
+}
+
+// imageTag is the tag of image used in the artifact revision, "latest" when
+// the reference has none.
+func imageTag(image string) string {
+	if _, tag := splitImage(image); tag != "" {
+		return tag
+	}
+	return "latest"
+}
+
+// pinnedRef is the repository of image at digest: repo@sha256:….
+func pinnedRef(image, digest string) string {
+	repo, _ := splitImage(image)
+	return repo + "@" + digest
+}
+
+// saveLastGood records the values and pinned image of a successful render in
+// the <name>-ct-last-good ConfigMap.
+func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, values, image string) error {
+	want := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            lastGoodName(rel.Name),
+			Namespace:       rel.Namespace,
+			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: rel.Name},
+			OwnerReferences: []metav1.OwnerReference{ownerRef(rel)},
+		},
+		Data: map[string]string{valuesKey: values, lastGoodImageKey: image},
+	}
+	cur := &corev1.ConfigMap{}
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(want), cur)
+	if apierrors.IsNotFound(err) {
+		if err := r.Client.Create(ctx, want); err != nil {
+			return fmt.Errorf("create last-good ConfigMap: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if equality.Semantic.DeepEqual(cur.Data, want.Data) && equality.Semantic.DeepEqual(cur.OwnerReferences, want.OwnerReferences) {
+		return nil
+	}
+	cur.Data = want.Data
+	cur.Labels = want.Labels
+	cur.OwnerReferences = want.OwnerReferences
+	if err := r.Client.Update(ctx, cur); err != nil {
+		return fmt.Errorf("update last-good ConfigMap: %w", err)
+	}
+	return nil
+}
+
+// RestoreLastGood starts, for every CtRelease with a recorded last good
+// render, a Job that renders that state again (pinned image and saved
+// values) so its artifact is back in the store, which is empty after a
+// restart. The current spec of those CtReleases is rendered again after the
+// restore finishes. Call it once at startup, before the controller starts
+// reconciling.
+func (r *Reconciler) RestoreLastGood(ctx context.Context) error {
+	var list v1alpha1.CtReleaseList
+	if err := r.Client.List(ctx, &list); err != nil {
+		return fmt.Errorf("list CtReleases: %w", err)
+	}
+	var errs []error
+	for i := range list.Items {
+		rel := &list.Items[i]
+		if rel.Status.LastRenderedImage == "" || rel.Spec.Suspend || !rel.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if err := r.restore(ctx, rel); err != nil {
+			errs = append(errs, fmt.Errorf("restore %s/%s: %w", rel.Namespace, rel.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error {
+	cm := &corev1.ConfigMap{}
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: rel.Namespace, Name: lastGoodName(rel.Name)}, cm)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	image := cm.Data[lastGoodImageKey]
+	if image == "" {
+		return nil
+	}
+	jobs, err := r.renderJobs(ctx, rel)
+	if err != nil {
+		return err
+	}
+	if len(jobs) > 0 {
+		// A render is already under way; it publishes on its own.
+		return nil
+	}
+	if err := r.ensureIsolation(ctx, rel.Namespace); err != nil {
+		return err
+	}
+	attempt := restorePrefix + strconv.FormatInt(rel.Generation, 10)
+	if err := r.createRenderJob(ctx, rel, image, cm.Data[valuesKey], attempt); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	if r.rerender == nil {
+		r.rerender = map[types.NamespacedName]bool{}
+	}
+	r.rerender[client.ObjectKeyFromObject(rel)] = true
+	r.mu.Unlock()
+	return nil
+}
