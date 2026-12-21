@@ -161,9 +161,13 @@ spec:
 status:
   observedGeneration: 3
   conditions:
-    - type: Ready          # True / False / Unknown (render w toku)
+    - type: Rendered       # True / False / Unknown (render w toku)
       reason: Rendered | RenderFailed | ImagePullFailed | ContractUnsupported | OutputInvalid | PolicyViolation | Timeout
       message: "main.ct:42:7 unknown-field: ..."
+    - type: Applied        # Flux zastosował dokładnie ten artefakt
+      reason: Applied | ApplyFailed | ApplyPending | NoKustomization
+      message: "Kustomization meetme/meetme-ct: ..."
+    - type: Ready          # Rendered=True i Applied=True dla bieżącego specu
   lastAttemptedImage: ghcr.io/krs2k/meetme-ct:main-...
   lastRenderedImage: ghcr.io/krs2k/meetme-ct@sha256:...   # imageID z poda
   ct: v0.1.0-beta.4                                        # z koperty
@@ -175,6 +179,7 @@ status:
 - Namespace docelowy wyniku = namespace `CtRelease`. Inny namespace nie jest w MVP obsługiwany.
 - Render rusza, gdy zmieni się `metadata.generation` (obraz, wartości, timeout) albo gdy poprzednia próba skończyła się błędem przejściowym (pull obrazu, timeout), z wykładniczym odstępem do 5 min. Błąd renderu (`RenderFailed`) nie jest powtarzany, dopóki spec się nie zmieni: ten sam obraz i wartości dadzą ten sam błąd.
 - Wartości z `values` są widoczne w krs-infra i w zasobie, więc nie mogą być sekretami. Sekrety dalej idą przez Infisical.
+- `Applied`: kontroler obserwuje Kustomizations w namespace `CtRelease`, których `spec.sourceRef` wskazuje `ExternalArtifact` tego zasobu, i porównuje ich `status.lastAppliedRevision` z `revision` artefaktu. Błąd stosowania (np. rola `ct-apply` odmawia rodzaju, health check nie przechodzi) jest więc widoczny w `CtRelease`, a nie tylko w Kustomization. Brak takiej Kustomization to `NoKustomization` (ostrzeżenie, nie błąd). Dzięki temu „nowy tag bez widocznego wyniku” nie może się zdarzyć po stronie kontrolera. Powiadomienia (Flux `Alert`) na krs nie są skonfigurowane i są poza MVP.
 - Events dla każdej zmiany stanu (Normal `Rendered`, Warning z powodem błędu).
 
 ### 4.5 Kontroler `ct-controller`
@@ -190,8 +195,8 @@ status:
   6. Sprząta Job i ConfigMap (wynik w statusie, logi nie są potrzebne dalej).
 - `revision` artefaktu: `<tag>@<digest obrazu>/values@sha256:<hash wartości>`. Ta sama para obraz + wartości daje ten sam digest artefaktu, więc Flux nie stosuje niczego ponownie bez potrzeby.
 - Serwer HTTP artefaktów: Service `ct-controller` w `ct-system`, tylko do odczytu, tylko w klastrze, ścieżki z digestem (nie do zgadnięcia przypadkiem, ale bez autoryzacji, jak source-controller). NetworkPolicy wpuszcza ruch tylko z `flux-system`.
-- Magazyn: `emptyDir`. Po restarcie kontroler renderuje wszystkie `CtRelease` od nowa (wynik deterministyczny). W tym czasie Flux nie może pobrać artefaktu, więc zgłasza błąd, ale nie zmienia klastra.
-- Uprawnienia (ClusterRole): `ctreleases` i `/status` (get, list, watch, update), `externalartifacts` i `/status` (create, update, get, list, watch), `jobs` (create, delete, get, list, watch), `pods` (get, list, watch), `pods/log` (get), `configmaps` (create, delete, get), `networkpolicies` (create, update, get), `events` (create). **Bez dostępu do Secretów.**
+- Magazyn: `emptyDir`, bez stanu na dysku. Po każdym udanym renderze kontroler zapisuje „ostatni dobry” stan: digest obrazu w `status.lastRenderedImage` i wartości w ConfigMap `<name>-ct-last-good` (właściciel: `CtRelease`). Po restarcie najpierw renderuje ostatni dobry stan (przypięty digest + zapisane wartości), więc artefakt wraca nawet wtedy, gdy bieżący spec jest błędny, a potem próbuje bieżącego specu. Wynik jest deterministyczny, więc digest artefaktu się nie zmienia i Flux niczego nie stosuje ponownie. Do czasu zakończenia tych Jobów (np. po restarcie jedynego węzła krs) Flux nie może pobrać artefaktu i zgłasza błąd, ale klaster się nie zmienia. Poprzedni artefakt z 4.6 jest trzymany tylko w pamięci i po restarcie znika, co MVP akceptuje.
+- Uprawnienia (ClusterRole): `ctreleases` i `/status` (get, list, watch, update), `externalartifacts` i `/status` (create, update, get, list, watch), `jobs` (create, delete, get, list, watch), `pods` (get, list, watch), `pods/log` (get), `configmaps` (create, update, delete, get), `kustomizations.kustomize.toolkit.fluxcd.io` (get, list, watch), `networkpolicies` (create, update, get), `events` (create). **Bez dostępu do Secretów.**
 
 ### 4.6 Plan zmian na później (żeby go nie zablokować)
 
@@ -270,7 +275,17 @@ Obraz pakietu musi trafić do rejestru po obrazie aplikacji, żeby render nie ws
 - Hotfix obrazu aplikacji bez nowego pakietu: `values.image` w `CtRelease`.
 - Wycofanie całego pilota: przywrócić w `apps/meetme` `rendered/krs/meetme` i stare pliki z historii, usunąć `ct-apply.yaml` i `ct-release.yaml` (z adnotacją przeciw prune, patrz 4.12).
 
-### 4.12 Migracja MeetMe bez przestoju
+### 4.12 Kolejność wydania
+
+Pilot wymaga wydania ct, bo binarka w obrazie pakietu musi być wersją z `ct.lock`, a `v0.1.0-beta.4` nie ma `ct build` ani `ct contract render`. Tagi tworzy tylko właściciel, a jedyny dozwolony kształt to `v0.1.0-beta.N`, więc pilot nie używa buildów deweloperskich:
+
+1. Implementacja i e2e na kind na gałęzi (bez tagu).
+2. Właściciel tworzy `v0.1.0-beta.5` (albo kolejny numer). Wydanie zawiera binarki ct z sumami sha256 (jak dziś), obraz `ghcr.io/cloudticon/ct-controller:v0.1.0-beta.5` i manifest instalacyjny.
+3. Dopiero potem kroki w krs-infra i meetme (w meetme `ct lock` podbija `ct.lock` do nowej wersji, ostatni raz wymuszony przez wydanie ct).
+
+Obraz kontrolera jest publiczny, tak jak repo `cloudticon/ct` i jego wydania, więc `ct-system` nie potrzebuje sekretu pull.
+
+### 4.13 Migracja MeetMe bez przestoju
 
 Obiekty MeetMe są dziś w inwentarzu Kustomization `apps`. Gdyby po prostu zniknęły z `apps`, Flux by je usunął. Kolejność (każdy krok to osobny commit):
 
@@ -279,12 +294,12 @@ Obiekty MeetMe są dziś w inwentarzu Kustomization `apps`. Gdyby po prostu znik
 3. Usunięcie `rendered/krs/meetme` z `apps` (obiekty zostają na klastrze) i zdjęcie `suspend` z `meetme-ct`. Ten sam field manager (kustomize-controller) przejmuje obiekty server-side apply bez zmiany specyfikacji, więc pody się nie restartują.
 4. Sprzątanie: usunięcie starych plików i `images:`. Adnotacja znika sama, bo artefakt jej nie ma.
 
-Cały ten ciąg najpierw próbujemy na kind (4.13).
+Cały ten ciąg najpierw próbujemy na kind (4.14).
 
-### 4.13 Testy
+### 4.14 Testy
 
 - Jednostkowe w ct: `ct build` (odtwarzalny digest, zawartość warstwy, `--set`, odmowa bez locka), `pkg/rendercontract` (koperta: zapis, odczyt, ucięcie, zła suma, za duży wynik), `ct contract render` (golden, w tym błąd z plikiem i linią), łączenie wartości (pakiet < build < release).
-- Kontroler: testy reconcile na fake kliencie controller-runtime (tabele: sukces, błąd renderu, timeout, ucięta koperta, nieznany kontrakt, naruszenie polityki, brak zmiany przy tym samym specu), serwer artefaktów.
+- Kontroler: testy reconcile na fake kliencie controller-runtime (tabele: sukces, błąd renderu, `Applied` z Kustomization, odtworzenie ostatniego dobrego stanu po restarcie, timeout, ucięta koperta, nieznany kontrakt, naruszenie polityki, brak zmiany przy tym samym specu), serwer artefaktów.
 - E2E na kind, wyłącznie z osobnym `KUBECONFIG` i `--context kind-ct-test`: lokalny rejestr, Flux `v2.10.2`, kontroler, `ct build` przykładowego pakietu, `CtRelease`, Kustomization z `ExternalArtifact`, sprawdzenie obiektów; błąd renderu nie zmienia klastra; NetworkPolicy faktycznie blokuje ruch Joba (w kind z CNI, które ją egzekwuje); próba migracji z 4.12.
 - Kontrola z `AGENTS.md` (gofmt, vet, `go test -race`, build) dla każdej zmiany.
 
@@ -319,6 +334,9 @@ Cały ten ciąg najpierw próbujemy na kind (4.13).
 ## 7. Decyzje projektanta (do sprawdzenia przez właściciela)
 
 - `ExternalArtifact` serwowany przez sam kontroler (`emptyDir`, re-render po restarcie).
+- Warunek `Applied` z obserwacji Kustomization; `Ready` = wyrenderowane i zastosowane.
+- Ostatni dobry render odtwarzany po restarcie z digestu i ConfigMap, bez PVC.
+- Obraz kontrolera publiczny; pilot dopiero po wydaniu `v0.1.0-beta.N` przez właściciela.
 - Kontroler bez dostępu do Secretów: digest z `imageID` poda, wersja kontraktu z koperty.
 - Wartości tylko w `spec.values` (bez `valuesFrom`) w MVP.
 - Wartości czasu budowy przez `ct build --set`, kolejność: pakiet < build < `CtRelease`.
