@@ -15,6 +15,17 @@ go build -ldflags="-s -w" -o ct ./cmd/ct             # then delete ./ct, it is n
 
 These are the same checks as `.github/workflows/build.yml`. Unit tests use a fake cluster (`pkg/k8s/k8stest`) and need no Kubernetes access.
 
+### End-to-end test of ct-controller (manual)
+
+Changes to `ct build`, `ct contract render`, `cmd/ct-controller`, `internal/controller` or `deploy/controller` are also checked on kind with `test/e2e/controller/run.sh`. It is not part of `go test ./...`. It needs `docker`, `go`, `kind`, `kubectl` and the `flux` CLI `v2.10.2` on `PATH`, creates the cluster `ct-test` itself and deletes it at the end:
+
+```bash
+export KUBECONFIG="$(mktemp -d)/kind-ct.yaml"   # the kubeconfig rules below apply unchanged
+test/e2e/controller/run.sh                      # E2E_KEEP=1 keeps the cluster for debugging
+```
+
+The script refuses to run unless `KUBECONFIG` is one file in a temporary directory and its current context is `kind-ct-test`. What it asserts and the measured results are in `test/e2e/controller/README.md`.
+
 ## Package map
 
 ```
@@ -42,6 +53,7 @@ pkg/release/         Release files (ct render)
 pkg/pkgimage/        `ct build`: reproducible package image, push and tarball
 pkg/rendercontract/  render contract v1: the result envelope of `ct contract render`
 pkg/packages/        import parsing and dependency sync
+test/e2e/controller/ manual e2e test of ct build + ct-controller + Flux on kind (run.sh)
 docs/                user guides (index: docs/README.md)
 docs/rfc/            direction documents
 ```

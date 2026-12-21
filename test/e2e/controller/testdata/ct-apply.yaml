@@ -1,0 +1,45 @@
+# Flux applies the CtRelease artifact with a namespaced account that may only
+# touch the kinds the package renders (docs/ct-controller.md).
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: ct-apply, namespace: e2e }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: ct-apply, namespace: e2e }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [services, configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # Read-only: with wait: true, Flux's health check of a Deployment lists its
+  # ReplicaSets and Pods as the impersonated account.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: ct-apply, namespace: e2e }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: ct-apply }
+subjects:
+  - { kind: ServiceAccount, name: ct-apply, namespace: e2e }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: app-ct, namespace: e2e }
+spec:
+  interval: 10m
+  timeout: 2m
+  prune: true
+  wait: true
+  serviceAccountName: ct-apply
+  sourceRef:
+    kind: ExternalArtifact
+    name: app
+  path: ./

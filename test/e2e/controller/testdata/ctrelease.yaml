@@ -1,0 +1,11 @@
+# The CtRelease under test. run.sh patches spec.image to t2 (broken package)
+# and t3 (built with --set) later on.
+apiVersion: ct.cloudticon.com/v1alpha1
+kind: CtRelease
+metadata:
+  name: app
+  namespace: e2e
+spec:
+  image: localhost:5001/e2e-ct:t1
+  values:
+    message: from the CtRelease

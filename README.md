@@ -791,6 +791,7 @@ pkg/
   pkgimage/          ct build: reproducible package image, push and tarball
   rendercontract/    render contract v1: the result envelope of ct contract render
   packages/          import parsing and dependency sync
+test/e2e/controller/ manual end-to-end test of ct build + ct-controller + Flux on kind
 ```
 
 ## Development

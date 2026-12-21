@@ -16,7 +16,7 @@ The controller never runs package code itself and never applies manifests. It re
 
 ## Install
 
-Requirements: Flux with the `ExternalArtifact` resource (Flux `v2.10.2` was used) and a CNI that enforces NetworkPolicy (the render Job is closed with one).
+Requirements: Flux with the `ExternalArtifact` resource and its feature gate on in `kustomize-controller` (Flux `v2.10.2` was used, see below) and a CNI that enforces NetworkPolicy (the render Job is closed with one).
 
 Every release publishes `ct-controller.yaml` (CRD, namespace, RBAC, Service, NetworkPolicy and Deployment) next to the binaries, and the image `ghcr.io/cloudticon/ct-controller:<tag>` (public, `linux/amd64`). Apply the manifest of the release you use:
 
@@ -32,9 +32,31 @@ The controller runs in `ct-system`, one replica. Flags (defaults in brackets): `
 
 RBAC is a ClusterRole without any access to Secrets: `ctreleases` and their status, `externalartifacts`, `kustomizations` (read), `jobs`, `pods` and `pods/log` (read), `configmaps` and `networkpolicies` (get, create, update, delete, not cached, no list or watch), events, and a Lease in `ct-system` for leader election. The NetworkPolicy lets only the `flux-system` namespace reach port 9090.
 
-### Flux feature gate (to be verified)
+### Flux feature gate
 
-Flux 2.7 needed a feature gate in `kustomize-controller` to accept an `ExternalArtifact` as `sourceRef`. Whether `v2.10.2` still needs it is **to be verified by the e2e test (Task 11)**. If it does, patch the gate into the `kustomize-controller` Deployment of the Flux installation (`clusters/<name>/flux-system/kustomization.yaml`) and note it here. Until then treat the gate as an open question.
+Flux `v2.10.2` still needs a feature gate in `kustomize-controller` to accept an `ExternalArtifact` as `sourceRef` (verified by the kind e2e test, [`test/e2e/controller`](../test/e2e/controller)). Without it the `Kustomization` stalls:
+
+```
+Ready=False AccessDenied: can't access 'ExternalArtifact/meetme/meetme', ExternalArtifact feature gate is disabled
+```
+
+Turn it on in the Flux installation of the cluster repository, `clusters/<name>/flux-system/kustomization.yaml`:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gotk-components.yaml
+  - gotk-sync.yaml
+patches:
+  - target: { kind: Deployment, name: kustomize-controller }
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --feature-gates=ExternalArtifact=true
+```
+
+If the `kustomize-controller` container already has a `--feature-gates=` argument, add `ExternalArtifact=true` to its comma-separated list instead: a second `--feature-gates` flag replaces the first. Check after the next Flux reconcile with `kubectl -n flux-system get deploy kustomize-controller -o jsonpath='{.spec.template.spec.containers[0].args}'`.
 
 ## `CtRelease`
 
@@ -87,7 +109,7 @@ kubectl describe ctrelease -n meetme meetme
 
 ## Apply the artifact with Flux
 
-The `Kustomization` lives in the application namespace, because `serviceAccountName` must be in the namespace of the Kustomization. The `ct-apply` account gets a Role only for the kinds the application uses; widening the list is a reviewed change to this Role.
+The `Kustomization` lives in the application namespace, because `serviceAccountName` must be in the namespace of the Kustomization. The `ct-apply` account gets a Role only for the kinds the application uses; widening the list is a reviewed change to this Role. With `wait: true`, Flux checks the health of a Deployment as this account and lists its ReplicaSets and Pods, so the Role also needs read access to them; without it the Kustomization fails with `HealthCheckFailed: ... replicasets.apps is forbidden` after its timeout.
 
 ```yaml
 apiVersion: v1
@@ -113,6 +135,13 @@ rules:
   - apiGroups: [traefik.io]
     resources: [middlewares]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Read only, for the health checks of wait: true.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -146,6 +175,10 @@ Flux must reach the controller's Service (`ct-system`, port 9090) from `flux-sys
 ## After a restart
 
 Artifacts live in an `emptyDir`. After every successful render the controller records the pinned image digest in `status.lastRenderedImage`, and the values, the pinned digest and the image reference (`spec.image` at that render) in a ConfigMap `<name>-ct-last-good`. On start it renders that last good state first, pulling the pinned digest but rendering with the recorded reference (the `ct.cloudticon.com/package` annotation) and publishing under the original revision, and only then the current spec, so the artifact is back even when the current spec is broken. Nothing is rendered before this restore pass is done (deleting a `CtRelease` is never held back); a release whose restore fails is retried with backoff and does not hold back the others. The result is deterministic, so the artifact digest does not change and Flux applies nothing again. Until the restore Jobs finish, Flux cannot download the artifact and reports an error, but the cluster does not change.
+
+## End-to-end test
+
+[`test/e2e/controller/run.sh`](../test/e2e/controller) runs the whole chain on kind (Calico, Flux `v2.10.2`, `ct build --push` to a local registry, the controller from this repository). Measured there: a new `CtRelease` is `Ready` about 11 s after it is created, and about 11 s after `kubectl patch` of its tag; after a controller restart the last good artifact is back about 25 s later, with the same revision and bytes. Render pods report the pulled image as `<repo>@sha256:<manifest digest>`, so `status.lastRenderedImage` is the digest `ct build` printed and the pinned reference pulls on restore.
 
 ## Limits
 
