@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cloudticon/ct/pkg/diag"
+	"github.com/cloudticon/ct/pkg/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -94,4 +96,34 @@ func TestTemplate_NoHookRendersAsBefore(t *testing.T) {
 	want, _, err := runTemplateE2E(t, "demo", withHook, "--validate=false")
 	require.NoError(t, err)
 	assert.Equal(t, want, got, "same output as with validation off")
+}
+
+// A required field with a schema default (the API server fills it in before
+// it validates) is optional in what ct gen crd generates, so a custom
+// resource that leaves it out renders without missing-field.
+func TestTemplate_CustomResourceRequiredWithDefault(t *testing.T) {
+	kinds, err := gen.CRDKinds(readFixture(t, filepath.Join(genCRDFixtures, "defaults-crd.yaml")))
+	require.NoError(t, err)
+	require.Len(t, kinds, 1)
+	spec, err := json.Marshal(kinds[0].Spec)
+	require.NoError(t, err)
+	dir := crProject(t, true, `import { resource } from "./runtime";
+const pump = resource("example.com/v1", "Pump", { spec: `+string(spec)+` });
+pump({ name: "p", namespace: "ns", size: 1, ports: [{ port: 80 }], limits: { max: 2 }, labels: { a: { value: "x" } } });
+`)
+	stdout, _, err := runTemplateE2E(t, "demo", dir)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "size: 1")
+
+	// a required field without a default is still required
+	dir = crProject(t, true, `import { resource } from "./runtime";
+const pump = resource("example.com/v1", "Pump", { spec: `+string(spec)+` });
+pump({ name: "p", namespace: "ns" });
+`)
+	_, _, err = runTemplateE2E(t, "demo", dir)
+	var list diag.List
+	require.True(t, errors.As(err, &list))
+	require.Len(t, list, 1)
+	assert.Equal(t, "missing-field", list[0].Code)
+	assert.Equal(t, "spec.size", list[0].Path)
 }

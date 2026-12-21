@@ -251,8 +251,8 @@ A `ct gen crd` header lists every source that contributed kinds to the group/ver
 
 How schemas become types:
 
-- No defaults are emitted: the server applies them, and a default would make a required field optional.
-- A property is `.optional()` exactly when it is not in `required`.
+- No defaults are emitted: the server applies them.
+- A property is `.optional()` exactly when it is not in `required`. `ct gen crd` drops from `required` every property whose schema has a `default` (at any depth: nested objects, array items, `additionalProperties`), because the API server applies a CRD's structural defaults before it validates: such a field may be left out, and the schema the factory registers does not require it either. `ct gen kube` keeps `required` as the OpenAPI files write it.
 - `x-kubernetes-int-or-string` (and the Quantity `oneOf` of string and number) becomes `z.intOrString()`.
 - `x-kubernetes-preserve-unknown-fields`, a schema with no type, properties, items or additionalProperties, and a `$ref` cycle become `z.unknown()`.
 - Property names that are not identifiers are written as quoted keys.

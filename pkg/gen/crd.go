@@ -103,7 +103,9 @@ func (c crd) name() string {
 // (how built-in kinds are written in CRD form) is the core group. A kind
 // must match ValidKind and the scope must be Namespaced (the default) or
 // Cluster; two kinds of one group/version whose factories would have the
-// same name are an error.
+// same name are an error. A required property whose schema has a default is
+// not required in the returned schemas: the API server fills it in before it
+// validates.
 func CRDKinds(data []byte) ([]Kind, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var kinds []Kind
@@ -155,6 +157,7 @@ func CRDKinds(data []byte) ([]Kind, error) {
 			if !ValidVersion(v.Name) {
 				return nil, fmt.Errorf("CustomResourceDefinition %s: invalid version %q: want a DNS label like v1alpha1", c.Spec.Names.Kind, v.Name)
 			}
+			dropDefaultedRequired(full)
 			spec, top, status := SplitObject(full)
 			kinds = append(kinds, Kind{
 				Group:      group,

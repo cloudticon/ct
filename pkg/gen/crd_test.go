@@ -307,3 +307,24 @@ func TestFactoryName_ReservedWords(t *testing.T) {
 		assert.Equal(t, want, factoryName(kind), kind)
 	}
 }
+
+// The API server applies structural defaults before it validates, so a
+// required field with a default may be left out: the factory marks it
+// optional and the registered schema no longer requires it.
+func TestCRDKinds_RequiredWithDefaultIsOptional(t *testing.T) {
+	kinds, err := CRDKinds(readCRD(t, "defaults-crd.yaml"))
+	require.NoError(t, err)
+	require.Len(t, kinds, 1)
+	spec := kinds[0].Spec
+	assert.Equal(t, []string{"size"}, spec.Required)
+	assert.Equal(t, []string{"max"}, spec.Properties["limits"].Required, `"" is a default too`)
+	assert.Equal(t, []string{"port"}, spec.Properties["ports"].Items.Required)
+	assert.Equal(t, []string{"value"}, spec.Properties["labels"].AdditionalProperties.Required)
+
+	got := string(Module(kinds, "// test", "", nil))
+	assert.Contains(t, got, "    mode: z.string().optional(),\n")
+	assert.Contains(t, got, "    size: z.number(),\n")
+	assert.Contains(t, got, "protocol: z.string().optional(),\n")
+	assert.Contains(t, got, "unit: z.string().optional(),\n")
+	assert.NotContains(t, got, ".default(", "defaults are left to the API server")
+}
