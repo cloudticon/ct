@@ -34,7 +34,7 @@ cmd/ct-controller/   in-cluster controller binary (CtRelease)
 api/v1alpha1/        CtRelease API types
 deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
 internal/controller/ CtRelease reconciler, artifact store, output policy
-internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render
+internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render, build, contract
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)
 internal/mapper/     ct content-mapper (TypeScript 7 content mapper for editors)
 internal/output/     YAML/JSON serializer

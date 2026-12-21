@@ -56,7 +56,7 @@ patches:
         value: --feature-gates=ExternalArtifact=true
 ```
 
-If the `kustomize-controller` container already has a `--feature-gates=` argument, add `ExternalArtifact=true` to its comma-separated list instead: a second `--feature-gates` flag replaces the first. Check after the next Flux reconcile with `kubectl -n flux-system get deploy kustomize-controller -o jsonpath='{.spec.template.spec.containers[0].args}'`.
+If the `kustomize-controller` container already has a `--feature-gates=` argument, you can add `ExternalArtifact=true` to its comma-separated list instead of adding the flag on its own. Check after the next Flux reconcile with `kubectl -n flux-system get deploy kustomize-controller -o jsonpath='{.spec.template.spec.containers[0].args}'`.
 
 ## `CtRelease`
 
@@ -76,7 +76,7 @@ spec:
   suspend: false
 ```
 
-The result lands in the namespace of the `CtRelease`; objects for another namespace, cluster-scoped objects and Secrets with data are rejected (`PolicyViolation`). `values` are visible in Git and in the resource, so they must not be secrets. Values merge in this order, the last wins: the package's `values.*`, the values baked in by `ct build --set`, then `spec.values`.
+The result lands in the namespace of the `CtRelease`; objects for another namespace, cluster-scoped objects and Secrets with data are rejected (`PolicyViolation`), and so is a result file that holds more or fewer than one object or whose name is not a single `*.yaml` file name. The artifact holds one file per object and a `kustomization.yaml` written by the controller that lists exactly those files; a `kustomization.yaml` from the image is never published. `values` are visible in Git and in the resource, so they must not be secrets. Values merge in this order, the last wins: the package's `values.*`, the values baked in by `ct build --set`, then `spec.values`.
 
 A render starts when `metadata.generation` changes (image, values, timeout) or when the previous attempt failed with a transient error (`ImagePullFailed`, `Timeout`, `IsolationBroken`), retried with a backoff of up to 5 minutes. `RenderFailed` is not retried until the spec changes: the same image and values give the same error.
 
@@ -87,11 +87,11 @@ The reasons are part of the API of the resource.
 | Condition | Reason | Meaning |
 | --- | --- | --- |
 | `Rendered` | `Rendered` | the current spec rendered and the artifact is published |
-| | `Progressing` | a render Job is running (`Unknown`) |
+| | `Progressing` | a render Job is running (`Unknown`); when the Job could not be created, the message says why and the start is retried |
 | | `RenderFailed` | the package failed to render; `status.diagnostics` has the first 20 diagnostics (code, file, line, column, message) |
 | | `ImagePullFailed` | the pod never started (wrong tag, missing `pullSecretRef`) |
 | | `ContractUnsupported` | the image speaks another render contract than v1 |
-| | `OutputInvalid` | no valid result envelope in the pod log (bad checksum or size, over 4 MiB after gzip) |
+| | `OutputInvalid` | no valid result envelope in the pod log (missing, truncated, bad checksum or size, no image digest): a broken or rogue image. An honest image whose result is over 4 MiB after gzip reports `RenderFailed` with the diagnostic `render-output-too-large` instead |
 | | `PolicyViolation` | the result breaks the policy above; nothing is published |
 | | `Timeout` | the render did not finish within `spec.timeout` |
 | | `IsolationBroken` | another NetworkPolicy in the namespace selects the render pods and allows them traffic, so the render was not started; retried with backoff (see [Limits](#limits)) |
@@ -173,6 +173,10 @@ Flux must reach the controller's Service (`ct-system`, port 9090) from `flux-sys
 - Hotfix of the application image without a new package: set the package's image value (for example `spec.values.image`) in the `CtRelease`.
 - `spec.suspend: true` stops rendering the `CtRelease`; the published artifact stays, also after a controller restart (the last good state is restored, the current spec is not rendered until `suspend` is `false` again).
 
+## Delete a `CtRelease`
+
+Deleting a `CtRelease` garbage-collects its `ExternalArtifact` and removes its artifacts from the store. The `Kustomization` that applies it then fails on its missing source and prunes nothing: the application keeps running as it was. To remove the application, delete the `Kustomization` (with `prune: true` it deletes the objects it applied) or suspend it before you delete the `CtRelease`, depending on whether the objects should go or stay.
+
 ## After a restart
 
 Artifacts live in an `emptyDir`. After every successful render the controller records the pinned image digest in `status.lastRenderedImage`, and the values, the pinned digest and the image reference (`spec.image` at that render) in a ConfigMap `<name>-ct-last-good`. On start it renders that last good state first, pulling the pinned digest but rendering with the recorded reference (the `ct.cloudticon.com/package` annotation) and publishing under the original revision, and only then the current spec, so the artifact is back even when the current spec is broken. Nothing is rendered before this restore pass is done (deleting a `CtRelease` is never held back); a release whose restore fails is retried with backoff and does not hold back the others. The result is deterministic, so the artifact digest does not change and Flux applies nothing again. Until the restore Jobs finish, Flux cannot download the artifact and reports an error, but the cluster does not change.
@@ -184,7 +188,8 @@ Artifacts live in an `emptyDir`. After every successful render the controller re
 ## Limits
 
 - State is in `emptyDir`: one replica, no persistence. The previous artifact is kept in memory only and is lost on restart.
-- The controller image is `linux/amd64` only: render Jobs run the package image, so it must be a `linux/amd64` image too.
+- The `ct-controller` image is published for `linux/amd64` only.
+- Package images are `linux/amd64` only (`ct build` builds no other platform), so render Jobs need `linux/amd64` nodes.
 - The result goes to the namespace of the `CtRelease` only, namespaced kinds only.
 - Render isolation needs every NetworkPolicy of the namespace to leave the render pods alone. NetworkPolicies are additive: a policy of the application that selects the render pods (for example `podSelector: {}`) and allows any ingress or egress opens them, whatever `ct-render-isolation` says. Give such policies a `podSelector` that excludes the render label, for example `matchExpressions: [{ key: ct.cloudticon.com/render, operator: DoesNotExist }]`. Before every render the controller lists the namespace's NetworkPolicies; if one other than `ct-render-isolation` selects the render pods and allows traffic, it starts no Job and sets `Rendered=False` with `IsolationBroken`.
 - Render Jobs have no network and no service account token, run as UID 65532 with a read-only root filesystem, and are limited to 1 CPU, 512 MiB memory and 16 MiB ephemeral storage. A render longer than `spec.timeout` (at most 10 minutes) fails.

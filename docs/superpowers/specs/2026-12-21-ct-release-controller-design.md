@@ -164,7 +164,7 @@ status:
   observedGeneration: 3
   conditions:
     - type: Rendered       # True / False / Unknown (render w toku)
-      reason: Rendered | RenderFailed | ImagePullFailed | ContractUnsupported | OutputInvalid | PolicyViolation | Timeout
+      reason: Rendered | RenderFailed | ImagePullFailed | ContractUnsupported | OutputInvalid | PolicyViolation | Timeout | IsolationBroken
       message: "main.ct:42:7 unknown-field: ..."
     - type: Applied        # Flux zastosował dokładnie ten artefakt
       reason: Applied | ApplyFailed | ApplyPending | NoKustomization
