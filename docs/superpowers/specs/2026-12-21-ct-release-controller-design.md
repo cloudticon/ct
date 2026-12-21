@@ -107,7 +107,8 @@ Kontrakt jest stabilny i wersjonowany: nowy kontroler musi renderować obrazy zb
 ```
 /ct/ct contract render --contract 1 \
   --release-name <name> --namespace <ns> \
-  --values /ct/values/values.yaml      # zamontowane tylko do odczytu, może nie istnieć
+  --values /ct/values/values.yaml \    # zamontowane tylko do odczytu, może nie istnieć
+  --package-ref <obraz>                # opcjonalne: trafia do adnotacji ct.cloudticon.com/package
 ```
 
 Komenda czyta `/ct/package`, łączy wartości (4.2), renderuje z `--locked --offline` i zawsze kończy się wypisaniem koperty na stdout. Nic innego nie pisze na stdout. Na stderr może pisać, kontroler to ignoruje.
