@@ -55,6 +55,10 @@ func TestCheckPolicy(t *testing.T) {
 		{"subdirectory", f("a/b.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"), []string{`"a/b.yaml": invalid file name`}},
 		{"not .yaml", f("x.json", "{}"), []string{`"x.json": invalid file name`}},
 		{"hidden", f(".x.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"), []string{`".x.yaml": invalid file name`}},
+		{"duplicate name", []rendercontract.File{
+			{Name: "d.yaml", Content: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: a\n"},
+			{Name: "d.yaml", Content: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: b\n"},
+		}, []string{`"d.yaml": duplicate file name`}},
 		{"underscore ok", f("rbac.authorization.k8s.io-v1-Role-system_x.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: system:x\n"), nil},
 		{"unparsable", f("bad.yaml", "a: [unclosed\n"), []string{"bad.yaml: not valid YAML"}},
 		{"no kind", f("n.yaml", "metadata:\n  name: x\n"), []string{"n.yaml: missing apiVersion or kind"}},

@@ -75,22 +75,29 @@ func artifactFiles(files []rendercontract.File) []rendercontract.File {
 }
 
 // checkPolicy rejects output that would leave the CtRelease's namespace or
-// carry Secret data, a file that does not hold exactly one object and a file
-// name that is not a single safe segment ending in .yaml. Kustomization
+// carry Secret data, a file that does not hold exactly one object, and a
+// file name that is not a single safe segment ending in .yaml or that
+// appears twice. Kustomization
 // files of the payload are not checked: they are never published (see
 // artifactFiles). Violations come back as *PolicyError; a ScopeFunc error
 // other than "no match" is returned wrapped (not a *PolicyError) because it
 // is transient.
 func checkPolicy(files []rendercontract.File, namespace string, scope ScopeFunc) error {
 	var violations []string
+	seen := map[string]bool{}
 	for _, f := range files {
 		if kustomizationFile(f.Name) {
 			continue
 		}
 		if !artifactFileName.MatchString(f.Name) {
-			violations = append(violations, fmt.Sprintf("%q: invalid file name (want one path segment matching %s)", f.Name, artifactFileName))
+			violations = append(violations, fmt.Sprintf("%q: invalid file name (want one path segment matching %s)", truncate(f.Name, maxFieldBytes), artifactFileName))
 			continue
 		}
+		if seen[f.Name] {
+			violations = append(violations, fmt.Sprintf("%q: duplicate file name", f.Name))
+			continue
+		}
+		seen[f.Name] = true
 		v, err := checkFile(f, namespace, scope)
 		if err != nil {
 			return err
