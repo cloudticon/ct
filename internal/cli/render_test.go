@@ -287,3 +287,61 @@ func TestRender_SkipsUnparseableYAMLInDirectories(t *testing.T) {
 	})
 	require.NoError(t, runRenderCmd(t, filepath.Join(root, "releases"), "-o", filepath.Join(root, "rendered")))
 }
+
+func TestRenderPackageExplicitValues(t *testing.T) {
+	dir := t.TempDir()
+	extra := t.TempDir()
+	files := map[string]string{
+		filepath.Join(dir, "main.ct"): `__ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name: "cfg" },
+  data: { a: String(Values.a), b: String(Values.b), c: String(Values.c) } });`,
+		filepath.Join(dir, "values.json"): `{"a":1,"b":1}`,
+		filepath.Join(extra, "b.json"):    `{"b":2}`,
+		filepath.Join(extra, "c.json"):    `{"c":3}`,
+	}
+	for p, body := range files {
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o644))
+	}
+
+	out, err := renderPackage(dir, packageRender{
+		name:        "app",
+		namespace:   "prod",
+		packageRef:  "pkg",
+		valuesFiles: []string{filepath.Join(dir, "values.json"), filepath.Join(extra, "b.json"), filepath.Join(extra, "c.json")},
+	})
+	require.NoError(t, err)
+	cm := string(out["v1-ConfigMap-cfg.yaml"])
+	assert.Contains(t, cm, "a: \"1\"")
+	assert.Contains(t, cm, "b: \"2\"")
+	assert.Contains(t, cm, "c: \"3\"")
+	assert.Contains(t, cm, "ct.cloudticon.com/package: pkg")
+	assert.Contains(t, cm, "ct.cloudticon.com/release: prod/app")
+	assert.Contains(t, string(out["kustomization.yaml"]), "v1-ConfigMap-cfg.yaml")
+}
+
+// TestInputsHashConfigMapVolume checks that a values file mounted from a
+// ConfigMap (values.yaml -> ..data/values.yaml, ..data -> ..<timestamp>, as
+// the kubelet lays it out) hashes the same in every pod: the timestamped
+// directory the symlinks resolve to must not enter the hash.
+func TestInputsHashConfigMapVolume(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "package")
+	values := filepath.Join(root, "values")
+	require.NoError(t, os.MkdirAll(pkg, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkg, "main.ct"), []byte("// x\n"), 0o644))
+	mount := func(ts string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(values, ts), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(values, ts, "values.yaml"), []byte("a: 1\n"), 0o644))
+		_ = os.Remove(filepath.Join(values, "..data"))
+		require.NoError(t, os.Symlink(ts, filepath.Join(values, "..data")))
+	}
+	mount("..2026_12_21_10_00_00.1")
+	require.NoError(t, os.Symlink(filepath.Join("..data", "values.yaml"), filepath.Join(values, "values.yaml")))
+	inputs := []string{filepath.Join(pkg, "main.ct"), filepath.Join(values, "values.yaml")}
+
+	first, err := inputsHash(pkg, inputs)
+	require.NoError(t, err)
+	mount("..2026_12_21_11_00_00.2")
+	second, err := inputsHash(pkg, inputs)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+}

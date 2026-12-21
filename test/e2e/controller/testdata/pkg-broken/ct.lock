@@ -1,0 +1,11 @@
+{
+  "lockVersion": 1,
+  "ct": "v0.0.0-e2e",
+  "packages": [
+    {
+      "url": "https://github.com/cloudticon/k8s@master",
+      "commit": "f611f120a159cc4321e0cfebf32fbaec46b7e4ca",
+      "hash": "sha256:8783118bc40f542b21e7f2c230990a8b8e658bb30a711ad84cb08356f5e59bee"
+    }
+  ]
+}

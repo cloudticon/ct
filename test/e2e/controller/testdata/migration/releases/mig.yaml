@@ -1,0 +1,9 @@
+# Release file for the "before" state of the migration test (spec 4.13): the
+# same package rendered with ct render, as krs-infra does today.
+apiVersion: ct.cloudticon.com/v1alpha1
+kind: Release
+metadata:
+  name: mig
+  namespace: e2e-mig
+spec:
+  package: ../../pkg

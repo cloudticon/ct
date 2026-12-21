@@ -1,0 +1,13 @@
+// e2e package for ct-controller, tag t2: the same package with a bug, so the
+// render fails and the cluster must not change.
+import { configMap, deployment, service } from "github.com/cloudticon/k8s@master";
+
+const name = Release.name;
+const labels = { app: name };
+
+configMap({ name: `${name}-config`, data: { message: Values.message } });
+
+// The bug: Values.settings does not exist.
+service({ name, selector: labels, ports: [{ name: "http", port: Values.settings.port, targetPort: 8080 }] });
+
+deployment({ name, labels, replicas: Values.replicas, selector: { matchLabels: labels }, template: { metadata: { labels }, spec: { containers: [{ name: "web", image: Values.image }] } } });

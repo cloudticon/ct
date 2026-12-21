@@ -325,7 +325,7 @@ Error: lib/factory.ct:3:10: Error: name is required [runtime]
     at main.ct:4:5
 ```
 
-With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `version-conflict`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`, or `error` for anything else):
+With `--error-format json`, errors go to stderr as JSON with stable codes (`syntax`, `import`, `async-not-supported`, `runtime`, `timeout`, `duplicate-resource`, `invalid-resource`, `unknown-kind`, `unknown-field`, `invalid-value`, `missing-field`, `namespace-not-found`, `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `version-conflict`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`, `render-output-too-large`, or `error` for anything else):
 
 ```json
 {
@@ -570,6 +570,32 @@ spec:
 - In a directory, files that are not Release documents (Helm templates, kustomize patches) are skipped; the same release name may appear once per directory, so `releases/<cluster>/<release>.yaml` renders each cluster separately.
 - Point Flux (`Kustomization.spec.path`) or Argo CD (an `ApplicationSet` git directory generator) at `rendered/<cluster>/<release>` or at an overlay that includes it.
 
+### Inside a package image — `ct contract render`
+
+`ct contract render` is the command the `CtRelease` controller runs inside a package image (built by `ct build`); it is not meant for interactive use. It renders the package in `<root>/package` (default root `/ct`) with the same rules as `ct render --locked --offline --annotate-source`, never allowing Secret data, and writes **only** the render-contract envelope to stdout: `CT-RESULT 1 BEGIN sha256=<hex> bytes=<n>`, the gzipped JSON payload (`contract`, `ct`, `ok`, `files`, `diagnostics`) as base64 lines of 4096 characters, `CT-RESULT 1 END`. The payload is limited to 4 MiB (4194304 bytes) after gzip; a larger result becomes an `ok:false` envelope with the `render-output-too-large` diagnostic.
+
+Values layers, lowest first: the package's own `values.json|yaml|yml`, `<root>/build-values.json` (an empty file or `{}` adds nothing), then `--values` (YAML; a missing file is skipped). Exit codes: `0` rendered; `1` the package has problems (the envelope has `ok:false`, no files and the diagnostics; nothing else is printed); `2` wrong arguments or an unknown `--contract` (no envelope).
+
+### Package image — `ct build`
+
+`ct build` packs a package into a reproducible OCI image for the `CtRelease` controller: one layer with the running `ct` binary (`/ct/ct`), the package and its locked dependencies (`/ct/package`, as `ct vendor` collects them), the build-time values (`/ct/build-values.json`, keys sorted, `{}` without `--set`) and `/ct/contract.json`. The entrypoint is `/ct/ct contract render`, the user is `65532:65532`, the platform is `linux/amd64`. The same package and the same `--set` give the same digest (sorted tar, mtime 0, no creation date). `ct.lock` must exist and be written by the running ct version (`lock-mismatch`, `ct-version-mismatch`). Because it copies the running binary, `ct build` refuses to run on other platforms than linux/amd64. It prints `<image>@<digest>` on stdout.
+
+```bash
+ct build --image ghcr.io/acme/app-package --tag "$GITHUB_SHA" --tag main \
+  --set image=ghcr.io/acme/app:"$GITHUB_SHA" \
+  --source "https://github.com/$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" --push
+```
+
+In GitHub Actions, log in first (`--push` uses the docker config as `docker push` does):
+
+```yaml
+- uses: docker/login-action@v3
+  with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+- run: ct build --image ghcr.io/${{ github.repository }}-package --tag ${{ github.sha }} --set image=ghcr.io/${{ github.repository }}:${{ github.sha }} --push
+```
+
+The image is rendered in the cluster by `ct-controller` (a `CtRelease` per application, the result applied by a Flux Kustomization). Installation, the `CtRelease` resource, status reasons and rollback are in [docs/ct-controller.md](docs/ct-controller.md).
+
 ## Development mode — `ct dev`
 
 Run live development workflows directly on cluster workloads from `dev.ct` (DevSpace-inspired):
@@ -634,11 +660,28 @@ ct vendor [dir] [flags]
   -o, --output string         copy the package and its dependencies to this directory (default: vendor/ in place)
       --offline               never download packages: use the package cache only
 
+ct build [dir] [flags]
+      --image string          image repository, e.g. ghcr.io/acme/app-package (required)
+      --tag stringArray       image tag (repeatable, at least one)
+      --set stringArray       build-time value, key=value (as ct template --set)
+      --set-string stringArray  build-time string value, key=value
+      --push                  push the image to the registry (credentials from the docker config)
+      --output string         write the image as a tarball to this file (--push or --output is required)
+      --source string         source URL for the org.opencontainers.image.source label
+      --revision string       revision for the org.opencontainers.image.revision label
+
 ct render <release file|dir> [flags]
   -o, --output string         directory to write the rendered releases to (required)
       --locked                fail unless every package's ct.lock pins exactly its imports
       --offline               never download packages: use vendor/ or the package cache only
       --annotate-source       annotate every object with the main.ct position that registered it
+
+ct contract render [flags]    (runs inside a package image; prints the result envelope on stdout)
+      --contract int          render contract version, 1 (required)
+      --release-name string   release name (required)
+      --namespace string      release namespace (required)
+      --values string         YAML values file from the release; skipped when missing
+      --package-ref string    package image reference, written to the ct.cloudticon.com/package annotation
 
 ct check [dir] [flags]
       --name string           release name for Release.name (default: the directory name)
@@ -747,7 +790,11 @@ Errors from `Bundle`, `Render` and `validate.Resources` are `diag.List` values: 
 
 ```
 cmd/ct/              CLI entry point
+cmd/ct-controller/   in-cluster controller for CtRelease (docs/ct-controller.md)
+api/v1alpha1/        CtRelease API types
+deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
 internal/
+  controller/        CtRelease reconciler, artifact store and HTTP server
   cli/               commands
   dev/               ct dev runner
   mapper/            ct content-mapper (TypeScript 7 content mapper for editors)
@@ -766,7 +813,10 @@ pkg/
   cache/             URL import cache (CT_CACHE_DIR, commit-pinned entries)
   lock/              ct.lock, package content hash, lock/vendor/offline resolution
   release/           Release files read by ct render
+  pkgimage/          ct build: reproducible package image, push and tarball
+  rendercontract/    render contract v1: the result envelope of ct contract render
   packages/          import parsing and dependency sync
+test/e2e/controller/ manual end-to-end test of ct build + ct-controller + Flux on kind
 ```
 
 ## Development

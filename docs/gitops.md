@@ -291,6 +291,10 @@ To move a release from `ct apply` to GitOps: render it with `ct render`, compare
 
 Every other code (`unknown-field`, `invalid-value`, ...) is the same as for `ct template`; the full list is in [Diagnostics and exit codes](diagnostics.md).
 
+## Package image and `CtRelease`
+
+Instead of rendering in CI, an application repository can publish its package as an OCI image and let the `ct-controller` render it in the cluster. `ct build --image <repo> --tag <sha> --set image=<app image>:<sha> --push` builds a reproducible image (ct, the package, its vendored dependencies and the build-time values) whose entrypoint is `ct contract render`; a push to `main` builds the image, Flux bumps the tag in the `CtRelease`, and the controller renders it in a closed Job. See the `ct build` section of the [README](../README.md#package-image--ct-build); the controller guide is [ct-controller](ct-controller.md).
+
 ## Not there yet
 
 These are planned in the [RFC](rfc/gitops-delivery.md#what-ct-needs) and not available today:
@@ -298,4 +302,4 @@ These are planned in the [RFC](rfc/gitops-delivery.md#what-ct-needs) and not ava
 - `--error-format github|sarif` for pull request annotations, and `ct diff --against <dir>` for pull request comments.
 - A hook API for migration Jobs (Argo CD hook/sync-wave and Flux `force` annotations). Until then, split strict ordering into separate Flux Kustomizations with `dependsOn` and `wait`, or write the annotations in `main.ct`.
 - A `setup-ct` GitHub Action and ready-made render and vendor workflows.
-- OCI packages and rendered output (`ct push` / `ct pull`), an Argo CD Config Management Plugin, and an in-cluster ct operator.
+- Pushing rendered output as an OCI artifact (`ct push` / `ct pull`) and an Argo CD Config Management Plugin. Package images (`ct build`) and the in-cluster controller ([ct-controller](ct-controller.md)) exist.

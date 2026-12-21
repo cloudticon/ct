@@ -1,0 +1,7 @@
+apiVersion: ct.cloudticon.com/v1alpha1
+kind: CtRelease
+metadata:
+  name: mig
+  namespace: e2e-mig
+spec:
+  image: localhost:5001/e2e-ct:t1

@@ -67,6 +67,12 @@ Error: releases/krs/app.yaml: main.ct:13:7: Secret "db" (namespace "app"): strin
 
 See [GitOps](gitops.md).
 
+### Package images
+
+| Code | Meaning | Fix |
+| --- | --- | --- |
+| `render-output-too-large` | a package image's render result is larger than 4 MiB after gzip, so it does not fit the render contract envelope | render fewer or smaller objects; split the package |
+
 ### Cluster
 
 | Code | Meaning | Fix |
@@ -89,4 +95,4 @@ See [`ct apply` and `ct delete`](apply.md).
 
 ## Codes added with the GitOps work
 
-`memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`. Directory packages added `version-conflict`. Tools that match on codes should handle them; `ct init` lists them in the generated `AGENTS.md`.
+`memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`. Directory packages added `version-conflict`. Package images added `render-output-too-large`. Tools that match on codes should handle them; `ct init` lists them in the generated `AGENTS.md`.

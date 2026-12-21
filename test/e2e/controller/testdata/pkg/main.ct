@@ -1,0 +1,30 @@
+// e2e package for ct-controller: a Deployment, its Service and a ConfigMap.
+// The image is registry.k8s.io/pause, which every kind node already has (the
+// sandbox image), so the test pulls nothing for the application itself.
+import { configMap, deployment, service } from "github.com/cloudticon/k8s@master";
+
+const name = Release.name;
+const labels = { app: name };
+
+configMap({ name: `${name}-config`, data: { message: Values.message } });
+
+service({ name, selector: labels, ports: [{ name: "http", port: 80, targetPort: 8080 }] });
+
+deployment({
+  name,
+  labels,
+  replicas: Values.replicas,
+  selector: { matchLabels: labels },
+  template: {
+    metadata: { labels },
+    spec: {
+      containers: [
+        {
+          name: "web",
+          image: Values.image,
+          ports: [{ name: "http", containerPort: 8080 }],
+        },
+      ],
+    },
+  },
+});
