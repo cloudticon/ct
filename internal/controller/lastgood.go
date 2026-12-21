@@ -106,10 +106,11 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 // spec is not rendered (Rendered is not True for its generation), or that
 // is suspended, it starts a Job that renders that last good state again
 // (pinned image and saved values). The current spec of every such CtRelease
-// is rendered again afterwards, once it is not suspended. Call it once at startup, before the controller starts
-// reconciling. A restore that fails for one CtRelease does not fail the
-// pass: that release is retried by Reconcile and is not rendered before it
-// succeeds. Only a failure to list the CtReleases is returned.
+// is rendered again afterwards, once it is not suspended. Call it once at
+// startup, before the controller starts reconciling. A restore that fails
+// for one CtRelease does not fail the pass: that release is retried by
+// Reconcile and is not rendered before it succeeds. Only a failure to list
+// the CtReleases is returned.
 func (r *Reconciler) RestoreLastGood(ctx context.Context) error {
 	var list v1alpha1.CtReleaseList
 	if err := r.Client.List(ctx, &list); err != nil {
