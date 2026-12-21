@@ -456,7 +456,7 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 	image := pinnedRef(job.Spec.Template.Spec.Containers[0].Image, out.ImageDigest)
 	revision := revisionOf(tag, out.ImageDigest, valuesHashOf(values))
 
-	art, err := r.Store.Put(rel.Namespace, rel.Name, revision, out.Payload.Files)
+	art, err := r.Store.Put(rel.Namespace, rel.Name, revision, artifactFiles(out.Payload.Files))
 	if err != nil {
 		return fmt.Errorf("store artifact: %w", err)
 	}

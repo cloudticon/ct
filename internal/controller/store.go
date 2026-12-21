@@ -207,8 +207,11 @@ func buildTarball(files []rendercontract.File) ([]byte, error) {
 	tw := tar.NewWriter(gz)
 	seen := map[string]bool{}
 	for _, f := range sorted {
-		if f.Name == "" || seen[f.Name] {
-			return nil, errors.New("artifact file names must be non-empty and unique")
+		if !artifactFileName.MatchString(f.Name) {
+			return nil, fmt.Errorf("invalid artifact file name %q", f.Name)
+		}
+		if seen[f.Name] {
+			return nil, errors.New("artifact file names must be unique")
 		}
 		seen[f.Name] = true
 		hdr := &tar.Header{

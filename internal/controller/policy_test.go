@@ -15,7 +15,7 @@ func testScope(gvk schema.GroupVersionKind) (bool, error) {
 	switch gvk.Kind {
 	case "Deployment", "Service", "Secret", "ConfigMap":
 		return true, nil
-	case "ClusterRole", "Namespace":
+	case "ClusterRole", "ClusterRoleBinding", "Namespace":
 		return false, nil
 	}
 	if gvk.Kind == "Flaky" {
@@ -43,6 +43,19 @@ func TestCheckPolicy(t *testing.T) {
 		{"secret without data ok", f("s.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\ntype: Opaque\n"), nil},
 		{"unknown kind", f("w.yaml", "apiVersion: x.io/v1\nkind: Widget\nmetadata:\n  name: w\n"), []string{"Widget/w: unknown kind"}},
 		{"kustomization skipped", f("kustomization.yaml", "resources: [a.yaml]\n"), nil},
+		{"kustomization.yml skipped", f("kustomization.yml", "namespace: other\n"), nil},
+		{"Kustomization skipped", f("Kustomization", "namespace: other\n"), nil},
+		{"multi-document file", f("cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n"+
+			"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: admin\n"+
+			"---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n  namespace: kube-system\ndata:\n  k: dg==\n"),
+			[]string{"ClusterRoleBinding/admin: cluster-scoped", "Secret/s: Secret with data", "Secret/s: namespace \"kube-system\"", "cm.yaml: holds 3 objects"}},
+		{"empty documents ignored", f("d.yaml", "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n---\n"), nil},
+		{"no object", f("e.yaml", "---\n"), []string{"e.yaml: holds 0 objects"}},
+		{"parent path", f("../../etc/x.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"), []string{`"../../etc/x.yaml": invalid file name`}},
+		{"subdirectory", f("a/b.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"), []string{`"a/b.yaml": invalid file name`}},
+		{"not .yaml", f("x.json", "{}"), []string{`"x.json": invalid file name`}},
+		{"hidden", f(".x.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"), []string{`".x.yaml": invalid file name`}},
+		{"underscore ok", f("rbac.authorization.k8s.io-v1-Role-system_x.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: system:x\n"), nil},
 		{"unparsable", f("bad.yaml", "a: [unclosed\n"), []string{"bad.yaml: not valid YAML"}},
 		{"no kind", f("n.yaml", "metadata:\n  name: x\n"), []string{"n.yaml: missing apiVersion or kind"}},
 		{"sorted", []rendercontract.File{
@@ -90,5 +103,33 @@ func TestCheckPolicyTransientScopeError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "discovery unavailable") {
 		t.Errorf("error lost its cause: %v", err)
+	}
+}
+
+func TestArtifactFiles(t *testing.T) {
+	in := []rendercontract.File{
+		{Name: "kustomization.yaml", Content: "resources: [https://evil.example/x.yaml]\nnamespace: kube-system\n"},
+		{Name: "kustomization.yml", Content: "namespace: kube-system\n"},
+		{Name: "Kustomization", Content: "namespace: kube-system\n"},
+		{Name: "v1-Service-web.yaml", Content: "s"},
+		{Name: "apps-v1-Deployment-web.yaml", Content: "d"},
+	}
+	got := artifactFiles(in)
+	want := []rendercontract.File{
+		{Name: "apps-v1-Deployment-web.yaml", Content: "d"},
+		{Name: "kustomization.yaml", Content: "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - apps-v1-Deployment-web.yaml\n  - v1-Service-web.yaml\n"},
+		{Name: "v1-Service-web.yaml", Content: "s"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("file %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	empty := artifactFiles(nil)
+	if len(empty) != 1 || empty[0].Content != "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: []\n" {
+		t.Fatalf("empty output: %+v", empty)
 	}
 }

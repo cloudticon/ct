@@ -130,12 +130,13 @@ CT-RESULT 1 END
   "contract": 1,
   "ct": "v0.1.0-beta.N",
   "ok": true,
-  "objects": "<wielodokumentowy YAML, deterministyczny, jak ct template>",
+  "files": [ { "name": "apps-v1-Deployment-web.yaml", "content": "<jeden obiekt YAML, deterministyczny, jak ct render>" } ],
   "diagnostics": [ { "...": "dokładnie format --error-format json" } ]
 }
 ```
 
-- `ok: false` → `objects` puste, `diagnostics` niepuste. Kod wyjścia 1.
+- `files`: jeden plik na obiekt, nazwy jak w `ct render`, posortowane po nazwie. Kontroler przyjmuje tylko nazwy z jednym segmentem ścieżki, pasujące do `^[A-Za-z0-9][A-Za-z0-9._-]*\.yaml$`, i pliki z dokładnie jednym obiektem (sprawdza każdy dokument YAML); inaczej `PolicyViolation`. `kustomization.yaml` (także `kustomization.yml`, `Kustomization`) z payloadu nie jest ani sprawdzany, ani publikowany: kontroler nie ufa mu i zapisuje w artefakcie własny `kustomization.yaml`, który ma tylko `resources` = sprawdzone pliki, posortowane.
+- `ok: false` → `files` puste, `diagnostics` niepuste. Kod wyjścia 1.
 - Kod wyjścia 0 przy `ok: true`, 1 przy błędzie renderu, inny przy awarii, gdy koperty może nie być.
 - Limit: payload po gzip ≤ 4 MiB. Większy wynik to błąd renderu z nowym kodem diagnostyki (patrz 4.8), żeby nie oprzeć się o rotację logów kubeleta (zwykle 10 MiB).
 - Termination message (4 KB) nie jest używany.
@@ -192,7 +193,7 @@ status:
   2. Czeka na koniec Joba albo `timeout`. Czyta logi poda, wycina kopertę, weryfikuje sumę i rozmiar.
   3. Z poda czyta `imageID` (digest faktycznie użytego obrazu). Nie potrzebuje więc dostępu do rejestru ani do sekretu pull.
   4. Sprawdza politykę (4.8) na obiektach.
-  5. Zapisuje paczkę `tar.gz` (jeden plik na obiekt, nazwy jak w `ct render`, deterministyczny tar) w swoim magazynie i ustawia `ExternalArtifact` o nazwie `CtRelease` w tym samym namespace: `spec.sourceRef` → `CtRelease`, `status.artifact` z URL do własnego serwera HTTP, `revision`, `digest`, `size`, `lastUpdateTime`.
+  5. Zapisuje paczkę `tar.gz` (jeden plik na obiekt, nazwy jak w `ct render`, plus własny `kustomization.yaml` kontrolera, deterministyczny tar) w swoim magazynie i ustawia `ExternalArtifact` o nazwie `CtRelease` w tym samym namespace: `spec.sourceRef` → `CtRelease`, `status.artifact` z URL do własnego serwera HTTP, `revision`, `digest`, `size`, `lastUpdateTime`.
   6. Sprząta Job i ConfigMap (wynik w statusie, logi nie są potrzebne dalej).
 - `revision` artefaktu: `<tag>@<digest obrazu>/values@sha256:<hash wartości>`. Ta sama para obraz + wartości daje ten sam digest artefaktu, więc Flux nie stosuje niczego ponownie bez potrzeby.
 - Serwer HTTP artefaktów: Service `ct-controller` w `ct-system`, tylko do odczytu, tylko w klastrze, ścieżki z digestem (nie do zgadnięcia przypadkiem, ale bez autoryzacji, jak source-controller). NetworkPolicy wpuszcza ruch tylko z `flux-system`.

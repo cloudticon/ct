@@ -14,6 +14,36 @@ import (
 	"github.com/cloudticon/ct/pkg/rendercontract"
 )
 
+// tarballFiles reads the files of a stored tarball.
+func tarballFiles(t *testing.T, path string) map[string]string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	out := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[h.Name] = string(b)
+	}
+}
+
 func files(content string) []rendercontract.File {
 	return []rendercontract.File{{Name: "b.yaml", Content: content}, {Name: "a.yaml", Content: "a"}}
 }
@@ -207,6 +237,18 @@ func TestStoreRejectsBadKeys(t *testing.T) {
 		if _, err := s.Put(k[0], k[1], "r", files("1")); err == nil {
 			t.Errorf("Put(%q,%q) should fail", k[0], k[1])
 		}
+	}
+}
+
+func TestStoreRejectsBadFileNames(t *testing.T) {
+	s := NewStore(t.TempDir(), "http://x")
+	for _, name := range []string{"../x.yaml", "../../etc/x.yaml", "a/b.yaml", "/abs.yaml", ".hidden.yaml", "x.yml", "x"} {
+		if _, err := s.Put("ns", "app", "r", []rendercontract.File{{Name: name, Content: "c"}}); err == nil {
+			t.Errorf("Put with file %q should fail", name)
+		}
+	}
+	if n := countTarballs(t, s.dir); n != 0 {
+		t.Fatalf("%d tarballs written", n)
 	}
 }
 
