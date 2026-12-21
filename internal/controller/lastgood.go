@@ -95,11 +95,12 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 	return nil
 }
 
-// RestoreLastGood starts, for every CtRelease with a recorded last good
-// render, a Job that renders that state again (pinned image and saved
-// values) so its artifact is back in the store, which is empty after a
-// restart. The current spec of those CtReleases is rendered again after the
-// restore finishes. Call it once at startup, before the controller starts
+// RestoreLastGood brings artifacts back after a restart, when the store is
+// empty. For every CtRelease with a recorded last good render whose current
+// spec is not rendered (Rendered is not True for its generation), it starts
+// a Job that renders that last good state again (pinned image and saved
+// values). The current spec of every such CtRelease is rendered again
+// afterwards. Call it once at startup, before the controller starts
 // reconciling.
 func (r *Reconciler) RestoreLastGood(ctx context.Context) error {
 	var list v1alpha1.CtReleaseList
@@ -140,12 +141,16 @@ func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error
 		// A render is already under way; it publishes on its own.
 		return nil
 	}
-	if err := r.ensureIsolation(ctx, rel.Namespace); err != nil {
-		return err
-	}
-	attempt := restorePrefix + strconv.FormatInt(rel.Generation, 10)
-	if err := r.createRenderJob(ctx, rel, image, cm.Data[valuesKey], attempt); err != nil {
-		return err
+	// A current spec that rendered before the restart gives its artifact
+	// back by rendering again; only otherwise is the last good state needed.
+	if !renderedCurrent(rel) {
+		if err := r.ensureIsolation(ctx, rel.Namespace); err != nil {
+			return err
+		}
+		attempt := restorePrefix + strconv.FormatInt(rel.Generation, 10)
+		if err := r.createRenderJob(ctx, rel, image, cm.Data[valuesKey], attempt); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
 	if r.rerender == nil {

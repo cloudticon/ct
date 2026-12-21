@@ -155,9 +155,7 @@ func (r *Reconciler) finalize(ctx context.Context, rel *v1alpha1.CtRelease) erro
 		return nil
 	}
 	r.Store.Delete(rel.Namespace, rel.Name)
-	r.mu.Lock()
-	delete(r.rerender, client.ObjectKeyFromObject(rel))
-	r.mu.Unlock()
+	r.clearRerender(rel)
 	controllerutil.RemoveFinalizer(rel, FinalizerArtifact)
 	return client.IgnoreNotFound(r.Client.Update(ctx, rel))
 }
@@ -404,6 +402,13 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 	}
 
 	restore := isRestoreJob(job)
+	if restore && renderedCurrent(rel) {
+		// The current spec already rendered: the restored, older state
+		// must not replace its artifact or last good state.
+		r.event(rel, corev1.EventTypeNormal, "RestoreSkipped", "the current spec is already rendered")
+		r.clearRerender(rel)
+		return r.cleanupJob(ctx, job)
+	}
 	tag := imageTag(rel.Spec.Image)
 	var values string
 	if restore {
@@ -442,8 +447,16 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 		rel.Status.LastRenderedImage = image
 		rel.Status.CT = out.Payload.CT
 		rel.Status.Diagnostics = nil
+		// The current spec is published: a pending rerender is satisfied.
+		r.clearRerender(rel)
 	}
 	return r.cleanupJob(ctx, job)
+}
+
+// renderedCurrent tells whether the current generation rendered successfully.
+func renderedCurrent(rel *v1alpha1.CtRelease) bool {
+	c := meta.FindStatusCondition(rel.Status.Conditions, v1alpha1.ConditionRendered)
+	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == rel.Generation
 }
 
 func jobValuesConfigMap(job *batchv1.Job) string {
@@ -521,12 +534,16 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 	rerender := r.rerender[key]
 	r.mu.Unlock()
 
+	next := n + 1
 	switch c := meta.FindStatusCondition(rel.Status.Conditions, v1alpha1.ConditionRendered); {
 	case gen != rel.Generation:
-		n = 0
+		next = 1
 	case rerender:
 	case c == nil || c.Status == metav1.ConditionUnknown:
-		// The attempt was recorded but its Job is gone.
+		// The attempt was recorded but its Job is gone, or not yet visible
+		// in the cache: create the same attempt again. Its objects are
+		// reused if they exist, so a running Job is never duplicated.
+		next = max(n, 1)
 	case c.Status == metav1.ConditionFalse && transientFailure(c):
 		if wait := retryDelay(n) - r.now().Sub(c.LastTransitionTime.Time); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, nil
@@ -535,13 +552,17 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 		return ctrl.Result{}, nil
 	}
 
-	if err := r.startRender(ctx, rel, fmt.Sprintf("%d-%d", rel.Generation, n+1)); err != nil {
+	if err := r.startRender(ctx, rel, fmt.Sprintf("%d-%d", rel.Generation, next)); err != nil {
 		return ctrl.Result{}, err
 	}
-	r.mu.Lock()
-	delete(r.rerender, key)
-	r.mu.Unlock()
+	r.clearRerender(rel)
 	return ctrl.Result{RequeueAfter: pollInterval}, nil
+}
+
+func (r *Reconciler) clearRerender(rel *v1alpha1.CtRelease) {
+	r.mu.Lock()
+	delete(r.rerender, client.ObjectKeyFromObject(rel))
+	r.mu.Unlock()
 }
 
 func (r *Reconciler) startRender(ctx context.Context, rel *v1alpha1.CtRelease, attempt string) error {

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -64,12 +65,21 @@ func formatDiagnostic(d diag.Diagnostic) string {
 	return fmt.Sprintf("%s:%d:%d %s", d.File, d.Line, d.Column, msg)
 }
 
-// imageDigest returns the sha256:… part of the first container's imageID.
+// bareDigest matches an imageID that is only a digest, as containerd can
+// report for images loaded into the node (kind load).
+var bareDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// imageDigest returns the sha256:… part of the first container's imageID,
+// which is either <repo>@sha256:… or a bare sha256:<hex>.
 func imageDigest(pod *corev1.Pod) string {
 	if pod == nil || len(pod.Status.ContainerStatuses) == 0 {
 		return ""
 	}
-	_, digest, ok := strings.Cut(pod.Status.ContainerStatuses[0].ImageID, "@")
+	id := pod.Status.ContainerStatuses[0].ImageID
+	if bareDigest.MatchString(id) {
+		return id
+	}
+	_, digest, ok := strings.Cut(id, "@")
 	if !ok || !strings.HasPrefix(digest, "sha256:") {
 		return ""
 	}

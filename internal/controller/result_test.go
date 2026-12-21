@@ -44,6 +44,9 @@ func TestReadOutcome(t *testing.T) {
 	}{
 		{"ok", good, podWithImageID("docker-pullable://ghcr.io/x/app@" + digest), v1alpha1.ReasonRendered, "", digest},
 		{"ok no digest", good, &corev1.Pod{}, v1alpha1.ReasonRendered, "", ""},
+		{"ok bare digest", good, podWithImageID(digest), v1alpha1.ReasonRendered, "", digest},
+		{"ok bad bare digest", good, podWithImageID("sha256:xyz"), v1alpha1.ReasonRendered, "", ""},
+		{"ok bare image id", good, podWithImageID("ab12"), v1alpha1.ReasonRendered, "", ""},
 		{"render failed", envelope(t, failed), podWithImageID("ghcr.io/x/app@" + digest), v1alpha1.ReasonRenderFailed, "main.ct:3:7 unknown-field: no such field", digest},
 		{"render failed no file", envelope(t, noFile), nil, v1alpha1.ReasonRenderFailed, "boom: it broke", ""},
 		{"no envelope", []byte("just logs\n"), nil, v1alpha1.ReasonOutputInvalid, "", ""},

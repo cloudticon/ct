@@ -28,6 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cloudticon/ct/api/v1alpha1"
 	"github.com/cloudticon/ct/pkg/diag"
@@ -65,6 +66,12 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T, objs ...client.Object) *testEnv {
 	t.Helper()
+	return newTestEnvWith(t, nil, objs...)
+}
+
+// newTestEnvWith lets a test install interceptors on the fake client.
+func newTestEnvWith(t *testing.T, funcs *interceptor.Funcs, objs ...client.Object) *testEnv {
+	t.Helper()
 	s := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -74,9 +81,13 @@ func newTestEnv(t *testing.T, objs ...client.Object) *testEnv {
 	}
 	ea := &unstructured.Unstructured{}
 	ea.SetGroupVersionKind(ExternalArtifactGVK)
-	c := fake.NewClientBuilder().WithScheme(s).
+	b := fake.NewClientBuilder().WithScheme(s).
 		WithStatusSubresource(&v1alpha1.CtRelease{}, ea).
-		WithObjects(objs...).Build()
+		WithObjects(objs...)
+	if funcs != nil {
+		b = b.WithInterceptorFuncs(*funcs)
+	}
+	c := b.Build()
 	e := &testEnv{
 		t:     t,
 		ctx:   context.Background(),
@@ -989,5 +1000,151 @@ func TestPodLogReader(t *testing.T) {
 	got, err := PodLogReader{Clientset: cs}.PodLogs(context.Background(), "apps", "p")
 	if err != nil || string(got) != "fake logs" {
 		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+// inProgress returns a CtRelease whose attempt 1-1 is recorded as running.
+func inProgress() *v1alpha1.CtRelease {
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "1-1"}
+	rel.Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.ConditionRendered, Status: metav1.ConditionUnknown, Reason: v1alpha1.ReasonProgressing,
+		Message: "rendering " + rel.Spec.Image, ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(t0),
+	}}
+	return rel
+}
+
+func TestReconcileUnknownRecreatesSameAttempt(t *testing.T) {
+	// The attempt is recorded but its Job is gone (or not yet in the cache):
+	// the same attempt is created again, not a new one.
+	leftover := renderConfigMap(inProgress(), "meetme-ct-values-1-1", "{}\n")
+	e := newTestEnv(t, inProgress(), leftover)
+	e.reconcile()
+	if job := e.onlyJob(); job.Name != "meetme-render-1-1" {
+		t.Fatalf("job %q, want the same attempt", job.Name)
+	}
+	if got := e.release().Annotations[annotationAttempt]; got != "1-1" {
+		t.Fatalf("attempt annotation %q", got)
+	}
+}
+
+func TestReconcileUnseenJobNotDuplicated(t *testing.T) {
+	// A lagging cache: the Job of attempt 1-1 exists but List does not show it.
+	rel := inProgress()
+	cm := renderConfigMap(rel, "meetme-ct-values-1-1", "{}\n")
+	job := renderJob(rel, rel.Spec.Image, cm.Name, "1-1")
+	job.Annotations[annotationAttempt] = "1-1"
+	job.Annotations[annotationStarted] = t0.Format(time.RFC3339)
+	hide := true
+	funcs := &interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if err := c.List(ctx, list, opts...); err != nil {
+			return err
+		}
+		if jl, ok := list.(*batchv1.JobList); ok && hide {
+			jl.Items = nil
+		}
+		return nil
+	}}
+	e := newTestEnvWith(t, funcs, rel, cm, job)
+	e.reconcile()
+	hide = false
+	if jobs := e.jobs(); len(jobs) != 1 || jobs[0].Name != "meetme-render-1-1" {
+		names := []string{}
+		for _, j := range jobs {
+			names = append(names, j.Name)
+		}
+		t.Fatalf("jobs %v, want only meetme-render-1-1", names)
+	}
+	wantCond(t, e.release(), v1alpha1.ConditionRendered, metav1.ConditionUnknown, v1alpha1.ReasonProgressing)
+}
+
+func TestRestoreNotPublishedAfterCurrentRender(t *testing.T) {
+	// A restore Job finishes after a render of the current spec succeeded:
+	// its older result must not replace the artifact or the last good state.
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "1-1"}
+	rel.Status = v1alpha1.CtReleaseStatus{
+		LastRenderedImage: "ghcr.io/krs2k/meetme-ct@" + testDigest,
+		Conditions: []metav1.Condition{{
+			Type: v1alpha1.ConditionRendered, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonRenderFailed,
+			Message: "boom", ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(t0),
+		}},
+	}
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		Data:       map[string]string{"values.yaml": "replicas: 2\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
+	}
+	e := newTestEnv(t, rel, lastGood)
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	restoreJob := e.onlyJob()
+
+	// Meanwhile the current spec rendered: newer last good, Rendered=True.
+	newer := map[string]string{"values.yaml": "replicas: 3\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest2}
+	lg, _ := e.configMap("meetme-ct-last-good")
+	lg.Data = newer
+	if err := e.c.Update(e.ctx, lg); err != nil {
+		t.Fatal(err)
+	}
+	cur := e.release()
+	cur.Status.Artifact = &v1alpha1.ArtifactRef{Revision: "main-abc@" + testDigest2 + "/values@sha256:z", Digest: "sha256:z"}
+	cur.Status.Conditions[0].Status = metav1.ConditionTrue
+	cur.Status.Conditions[0].Reason = v1alpha1.ReasonRendered
+	cur.Status.Conditions[0].Message = "rendered"
+	if err := e.c.Status().Update(e.ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+
+	e.finishJob(restoreJob, jobLogs(t, okPayload()), testDigest)
+	e.reconcile()
+
+	if _, ok := e.externalArtifact(); ok {
+		t.Fatal("restore result published over a newer render")
+	}
+	if lg, _ := e.configMap("meetme-ct-last-good"); !reflect.DeepEqual(lg.Data, newer) {
+		t.Fatalf("last good overwritten: %v", lg.Data)
+	}
+	got := e.release()
+	if got.Status.Artifact.Revision != cur.Status.Artifact.Revision {
+		t.Fatalf("status.artifact %+v", got.Status.Artifact)
+	}
+	if files := storeFiles(t, e.dir); len(files) != 0 {
+		t.Fatalf("store files %v", files)
+	}
+	if len(e.jobs()) != 0 {
+		t.Fatal("restore Job not cleaned up")
+	}
+}
+
+func TestRestoreLastGoodCurrentSpecRendered(t *testing.T) {
+	// The current spec rendered before the restart: no restore Job, the
+	// current spec is rendered again to bring its artifact back.
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "1-1"}
+	rel.Status = v1alpha1.CtReleaseStatus{
+		LastRenderedImage: "ghcr.io/krs2k/meetme-ct@" + testDigest,
+		Conditions: []metav1.Condition{{
+			Type: v1alpha1.ConditionRendered, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonRendered,
+			Message: "rendered", ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(t0),
+		}},
+	}
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		Data:       map[string]string{"values.yaml": "{}\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
+	}
+	e := newTestEnv(t, rel, lastGood)
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.jobs()) != 0 {
+		t.Fatal("restore Job created although the current spec rendered")
+	}
+	e.reconcile()
+	if job := e.onlyJob(); job.Name != "meetme-render-1-2" {
+		t.Fatalf("job %q, want a new render of the current spec", job.Name)
 	}
 }
