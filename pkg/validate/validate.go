@@ -4,8 +4,9 @@
 // (unknown fields, wrong types, invalid names, a selector that doesn't match
 // its template, a Job without restartPolicy, ...), so a clean result means
 // `kubectl apply` won't fail on the shape of the objects. Built-in kinds are
-// decoded strictly into the client-go types; custom resources, whose schemas
-// live in their CRDs, only get metadata checks.
+// decoded strictly into the client-go types; custom resources get metadata
+// checks, and, when their factory registered a schema, the structural checks
+// of schema.go.
 package validate
 
 import (
@@ -33,18 +34,28 @@ import (
 
 // Resources validates rendered objects. origin(i) returns the call chain in
 // the user's code that registered object i, so each diagnostic points there.
-func Resources(resources []manifest.Resource, origin func(i int) []diag.Frame) diag.List {
+// schemas holds the schemas resource factories registered, keyed
+// apiVersion + "/" + kind; a custom resource with one is checked against it
+// (see checkSchema). schemas may be nil.
+func Resources(resources []manifest.Resource, origin func(i int) []diag.Frame, schemas map[string]map[string]any) diag.List {
 	var list diag.List
 	for i, res := range resources {
 		kind, _ := res["kind"].(string)
-		for _, fe := range checkResource(res) {
-			d := diag.Diagnostic{
+		var ds []diag.Diagnostic
+		errs, problems := checkResource(res, schemas)
+		for _, fe := range errs {
+			ds = append(ds, diag.Diagnostic{
 				Code:     codeFor(fe),
 				Message:  messageFor(fe),
 				Resource: manifest.Ref(res),
 				Path:     fe.Field,
 				Hint:     hintFor(fe, kind),
-			}
+			})
+		}
+		for _, p := range problems {
+			ds = append(ds, p.diagnostic(res))
+		}
+		for _, d := range ds {
 			if origin != nil {
 				d = d.AtChain(origin(i))
 			}
@@ -116,7 +127,9 @@ func explainCommand(kind, path string) string {
 var strictDecoder = kjson.NewSerializerWithOptions(kjson.DefaultMetaFactory, scheme.Scheme, scheme.Scheme,
 	kjson.SerializerOptions{Strict: true})
 
-func checkResource(res manifest.Resource) field.ErrorList {
+// checkResource returns the field errors of an object and, for a custom
+// resource with a registered schema, its schema problems.
+func checkResource(res manifest.Resource, schemas map[string]map[string]any) (field.ErrorList, []problem) {
 	var errs field.ErrorList
 	apiVersion, _ := res["apiVersion"].(string)
 	kind, _ := res["kind"].(string)
@@ -128,16 +141,16 @@ func checkResource(res manifest.Resource) field.ErrorList {
 	}
 	meta, ok := res["metadata"].(map[string]interface{})
 	if !ok {
-		return append(errs, field.Required(field.NewPath("metadata"), "metadata.name is needed"))
+		return append(errs, field.Required(field.NewPath("metadata"), "metadata.name is needed")), nil
 	}
 	if apiVersion == "" || kind == "" {
-		return append(errs, checkMetadata(meta, kind, false)...)
+		return append(errs, checkMetadata(meta, kind, false)...), nil
 	}
 
 	gvk := schema.FromAPIVersionAndKind(apiVersion, kind)
 	if r, ok := removedAPIs[apiVersion+"/"+kind]; ok {
 		return append(errs, field.Invalid(field.NewPath("apiVersion"), apiVersion,
-			fmt.Sprintf("%s %s was removed in Kubernetes %s; use %s", apiVersion, kind, r.removedIn, r.replacement)))
+			fmt.Sprintf("%s %s was removed in Kubernetes %s; use %s", apiVersion, kind, r.removedIn, r.replacement))), nil
 	}
 
 	builtin := scheme.Scheme.Recognizes(gvk)
@@ -148,19 +161,23 @@ func checkResource(res manifest.Resource) field.ErrorList {
 				Field:    "apiVersion",
 				BadValue: apiVersion,
 				Detail:   fmt.Sprintf("%s is served as %s", kind, strings.Join(alternatives, " or ")),
-			})
+			}), nil
 		}
 		if gvk.Group == "core" || builtinGroups[gvk.Group] {
 			detail := fmt.Sprintf("Kubernetes has no kind %q in %s", kind, apiVersion)
 			if similar := similarKinds(kind); len(similar) > 0 {
 				detail += fmt.Sprintf("; did you mean %s?", strings.Join(similar, " or "))
 			}
-			return append(errs, &field.Error{Type: unknownKind, Field: "kind", BadValue: kind, Detail: detail})
+			return append(errs, &field.Error{Type: unknownKind, Field: "kind", BadValue: kind, Detail: detail}), nil
 		}
 	}
 	errs = append(errs, checkMetadata(meta, kind, builtin)...)
 	if !builtin {
-		return append(errs, checkCustom(res, gvk)...)
+		errs = append(errs, checkCustom(res, gvk)...)
+		if schema, ok := schemas[apiVersion+"/"+kind]; ok && schema != nil {
+			return errs, checkSchema(res, schema)
+		}
+		return errs, nil
 	}
 
 	obj, decodeErrs := decodeStrict(res)
@@ -168,7 +185,7 @@ func checkResource(res manifest.Resource) field.ErrorList {
 	if obj != nil {
 		errs = append(errs, checkTyped(obj)...)
 	}
-	return errs
+	return errs, nil
 }
 
 func checkMetadata(meta map[string]interface{}, kind string, builtin bool) field.ErrorList {
