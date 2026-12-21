@@ -925,7 +925,7 @@ func TestRestoreLastGood(t *testing.T) {
 		}},
 	}
 	lastGood := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(newRelease())}},
 		Data:       map[string]string{"values.yaml": "replicas: 2\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
 	}
 	e := newTestEnv(t, rel, lastGood)
@@ -1021,7 +1021,7 @@ func TestRestoreLastGoodSameArtifact(t *testing.T) {
 		}},
 	}
 	lastGood := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(newRelease())}},
 		Data: map[string]string{
 			"values.yaml": "replicas: 2\n",
 			"image":       "ghcr.io/krs2k/meetme-ct@" + testDigest,
@@ -1169,7 +1169,7 @@ func TestRestoreNotPublishedAfterCurrentRender(t *testing.T) {
 		}},
 	}
 	lastGood := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(newRelease())}},
 		Data:       map[string]string{"values.yaml": "replicas: 2\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
 	}
 	e := newTestEnv(t, rel, lastGood)
@@ -1229,7 +1229,7 @@ func TestRestoreLastGoodCurrentSpecRendered(t *testing.T) {
 		}},
 	}
 	lastGood := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(newRelease())}},
 		Data:       map[string]string{"values.yaml": "{}\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
 	}
 	e := newTestEnv(t, rel, lastGood)
@@ -1303,7 +1303,7 @@ func TestFailedRestoreOnlyBlocksItsRelease(t *testing.T) {
 	bad.Finalizers = []string{FinalizerArtifact}
 	bad.Status.LastRenderedImage = "ghcr.io/krs2k/meetme-ct@" + testDigest
 	lastGood := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(newRelease())}},
 		Data:       map[string]string{"values.yaml": "a: 1\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
 	}
 	other := newRelease()
@@ -1700,5 +1700,52 @@ func TestRestoreSuspended(t *testing.T) {
 	e.reconcile()
 	if jobs := e.jobs(); len(jobs) != 0 {
 		t.Fatalf("suspended CtRelease rendered: %s", jobs[0].Name)
+	}
+}
+
+func TestRestoreIgnoresStaleLastGood(t *testing.T) {
+	// A last-good ConfigMap left by an earlier CtRelease of the same name
+	// (another UID) is not restored.
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Status.LastRenderedImage = "ghcr.io/krs2k/meetme-ct@" + testDigest
+	old := newRelease()
+	old.UID = "uid-old"
+	for _, owners := range [][]metav1.OwnerReference{{ownerRef(old)}, nil} {
+		lastGood := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: owners},
+			Data:       map[string]string{"values.yaml": "a: 1\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
+		}
+		e := newTestEnv(t, rel.DeepCopy(), lastGood)
+		if err := e.r.RestoreLastGood(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if jobs := e.jobs(); len(jobs) != 0 {
+			t.Fatalf("owners %v: restored a stale last-good state: %s", owners, jobs[0].Name)
+		}
+	}
+}
+
+func TestPendingRestoreClearedOnDelete(t *testing.T) {
+	key := types.NamespacedName{Namespace: "apps", Name: "meetme"}
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	now := metav1.NewTime(t0)
+	rel.DeletionTimestamp = &now
+	e := newTestEnv(t, rel)
+	e.r.markPendingRestore(key, true)
+	e.r.rerender = map[types.NamespacedName]bool{key: true}
+	e.reconcile()
+	if e.r.restorePending(key) || e.r.rerender[key] {
+		t.Fatal("finalize left the pending restore or rerender")
+	}
+
+	// A CtRelease that is gone (deleted while the controller was down).
+	e = newTestEnv(t)
+	e.r.markPendingRestore(key, true)
+	e.r.rerender = map[types.NamespacedName]bool{key: true}
+	e.reconcile()
+	if e.r.restorePending(key) || e.r.rerender[key] {
+		t.Fatal("a missing CtRelease left the pending restore or rerender")
 	}
 }

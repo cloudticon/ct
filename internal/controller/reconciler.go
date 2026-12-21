@@ -123,6 +123,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	rel := &v1alpha1.CtRelease{}
 	if err := r.Client.Get(ctx, req.NamespacedName, rel); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.forget(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !rel.DeletionTimestamp.IsZero() {
@@ -215,11 +218,11 @@ func (r *Reconciler) reconcileSuspended(ctx context.Context, rel *v1alpha1.CtRel
 }
 
 func (r *Reconciler) finalize(ctx context.Context, rel *v1alpha1.CtRelease) error {
+	r.forget(client.ObjectKeyFromObject(rel))
 	if !controllerutil.ContainsFinalizer(rel, FinalizerArtifact) {
 		return nil
 	}
 	r.Store.Delete(rel.Namespace, rel.Name)
-	r.clearRerender(rel)
 	controllerutil.RemoveFinalizer(rel, FinalizerArtifact)
 	return client.IgnoreNotFound(r.Client.Update(ctx, rel))
 }
@@ -632,6 +635,15 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 	}
 	r.clearRerender(rel)
 	return ctrl.Result{RequeueAfter: pollInterval}, nil
+}
+
+// forget drops the in-memory state of a CtRelease that is gone or going:
+// its pending restore and rerender.
+func (r *Reconciler) forget(key types.NamespacedName) {
+	r.mu.Lock()
+	delete(r.rerender, key)
+	delete(r.pendingRestore, key)
+	r.mu.Unlock()
 }
 
 func (r *Reconciler) clearRerender(rel *v1alpha1.CtRelease) {

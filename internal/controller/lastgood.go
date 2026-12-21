@@ -158,6 +158,11 @@ func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error
 	if err != nil {
 		return err
 	}
+	if owner := metav1.GetControllerOf(cm); owner == nil || owner.UID != rel.UID {
+		// Left by an earlier CtRelease of the same name: not this one's state.
+		log.FromContext(ctx).Info("ignoring a last-good ConfigMap of another CtRelease", "configMap", cm.Name)
+		return nil
+	}
 	image := cm.Data[lastGoodImageKey]
 	if image == "" {
 		return nil
