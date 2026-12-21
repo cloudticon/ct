@@ -127,3 +127,32 @@ pump({ name: "p", namespace: "ns" });
 	assert.Equal(t, "missing-field", list[0].Code)
 	assert.Equal(t, "spec.size", list[0].Path)
 }
+
+// A typed factory and a hand-written resource() of the same kind register
+// different schemas; in either module order no object of that kind is
+// checked against a schema, only its metadata.
+func TestTemplate_ConflictingSchemasCheckMetadataOnly(t *testing.T) {
+	typed := `const widget = resource("example.io/v1", "Widget", { spec: widgetSpec });`
+	loose := `const loose = resource("example.io/v1", "Widget", { spec: {} as any });`
+	use := `widget({ name: "a", namespace: "ns", colour: "red" });
+loose({ name: "b", namespace: "ns", anything: 1 });
+`
+	var outputs []string
+	for _, order := range [][2]string{{typed, loose}, {loose, typed}} {
+		dir := crProject(t, true, "import { resource, widgetSpec } from \"./runtime\";\n"+order[0]+"\n"+order[1]+"\n"+use)
+		stdout, _, err := runTemplateE2E(t, "demo", dir)
+		require.NoError(t, err)
+		outputs = append(outputs, stdout)
+	}
+	assert.Equal(t, outputs[0], outputs[1])
+
+	// metadata is still checked
+	dir := crProject(t, true, "import { resource, widgetSpec } from \"./runtime\";\n"+typed+"\n"+loose+"\n"+
+		`widget({ name: "Bad_Name", namespace: "ns", colour: "red" });
+`)
+	_, _, err := runTemplateE2E(t, "demo", dir)
+	var list diag.List
+	require.True(t, errors.As(err, &list))
+	require.Len(t, list, 1)
+	assert.Equal(t, "metadata.name", list[0].Path)
+}

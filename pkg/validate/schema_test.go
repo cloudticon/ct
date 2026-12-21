@@ -334,3 +334,23 @@ func TestSchema_DoesNotMutateInput(t *testing.T) {
 	after, _ := json.Marshal(res)
 	assert.JSONEq(t, string(before), string(after))
 }
+
+func TestSchema_ConflictingSchemaOnlyMetadata(t *testing.T) {
+	// A nil schema marks a kind whose factories registered different ones.
+	res := widget(t, `"spec": {"anything": {"goes": true}}`)
+	assert.Empty(t, validate.Resources([]manifest.Resource{res}, nil, map[string]map[string]any{widgetKey: nil}))
+	bad := obj(t, `{"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "Bad_Name"}, "spec": {"x": 1}}`)
+	got := validate.Resources([]manifest.Resource{bad}, nil, map[string]map[string]any{widgetKey: nil})
+	require.Len(t, got, 1, "got: %v", got)
+	assert.Equal(t, "metadata.name", got[0].Path)
+}
+
+func TestBuiltinAPIVersion(t *testing.T) {
+	for apiVersion, want := range map[string]bool{
+		"v1": true, "core/v1": true, "apps/v1": true, "networking.k8s.io/v1": true,
+		"rbac.authorization.k8s.io/v1": true, "batch/v1": true,
+		"example.io/v1": false, "gateway.networking.k8s.io/v1": false, "cert-manager.io/v1": false,
+	} {
+		assert.Equal(t, want, validate.BuiltinAPIVersion(apiVersion), apiVersion)
+	}
+}

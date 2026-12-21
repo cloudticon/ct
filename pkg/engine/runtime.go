@@ -62,8 +62,10 @@ type Result struct {
 	// imported packages left out) that registered Resources[i].
 	Origins [][]diag.Frame
 	// Schemas holds the schemas that factories registered with
-	// __ct_registerSchema, keyed by "apiVersion/kind"; the first
-	// registration of a key wins. Never nil.
+	// __ct_registerSchema, keyed by "apiVersion/kind". Kinds of built-in
+	// groups are not kept. A nil value marks a kind whose factories
+	// registered different schemas: none of its objects is checked against
+	// a schema. Never nil.
 	Schemas map[string]map[string]any
 }
 

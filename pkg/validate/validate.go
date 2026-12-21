@@ -36,7 +36,8 @@ import (
 // the user's code that registered object i, so each diagnostic points there.
 // schemas holds the schemas resource factories registered, keyed
 // apiVersion + "/" + kind; a custom resource with one is checked against it
-// (see checkSchema). schemas may be nil.
+// (see checkSchema); a nil schema (factories registered different ones) or
+// no schema means the metadata checks only. schemas may be nil.
 func Resources(resources []manifest.Resource, origin func(i int) []diag.Frame, schemas map[string]map[string]any) diag.List {
 	var list diag.List
 	for i, res := range resources {
@@ -323,6 +324,18 @@ func servedAs(gvk schema.GroupVersionKind) []string {
 	}
 	sort.Strings(versions)
 	return versions
+}
+
+// BuiltinAPIVersion reports whether apiVersion belongs to a built-in
+// Kubernetes group (the core group, written "v1" or "core/v1", or a group of
+// client-go's scheme). Objects of those groups are validated from Go types,
+// never against a registered schema.
+func BuiltinAPIVersion(apiVersion string) bool {
+	group, _, found := strings.Cut(apiVersion, "/")
+	if !found {
+		group = ""
+	}
+	return group == "core" || builtinGroups[group]
 }
 
 var builtinGroups = func() map[string]bool {

@@ -39,7 +39,7 @@ Every error ct reports is a diagnostic with a **stable code**. Tools and coding 
 | `invalid-value` | a value of the wrong type or out of range (or outside a schema's `enum`), or a change to an immutable field |
 | `missing-field` | a required field is missing (also a custom resource's `required` fields) |
 
-Custom resources written with a typed factory from a `cloudticon/k8s` release that registers schemas are checked against the factory's schema: `spec.parentRefs[0].name` style paths, no new codes. A resource whose factory registered no schema (hand-written `resource(…, { spec: {} as any })`, an older `cloudticon/k8s`) gets metadata checks only. `--validate=false` skips them.
+Custom resources written with a typed factory from a `cloudticon/k8s` release that registers schemas are checked against the factory's schema: `spec.parentRefs[0].name` style paths, no new codes. A resource whose factory registered no schema (hand-written `resource(…, { spec: {} as any })`, an older `cloudticon/k8s`) gets metadata checks only. When two factories register different schemas for one apiVersion and kind (a typed factory and a hand-written `resource()` of the same kind, or two versions of one CRD package), neither is trusted: objects of that kind get the metadata checks only, whatever the module order. The same schema registered twice is no conflict. Schemas registered for built-in groups (`v1`, `apps/v1`, `networking.k8s.io/v1`, ...) are ignored: built-in kinds are checked from the Kubernetes Go types. `ct gen crd` leaves a field with a schema `default` out of `required`, because the API server fills it in before it validates. `--validate=false` skips them.
 
 ### Packages and lock
 
