@@ -35,9 +35,11 @@ Every error ct reports is a diagnostic with a **stable code**. Tools and coding 
 | `duplicate-resource` | two objects with the same kind, namespace and name |
 | `invalid-resource` | an object is not a valid Kubernetes object |
 | `unknown-kind` | the kind is not known (no CRD) |
-| `unknown-field` | a field that the schema does not have |
-| `invalid-value` | a value of the wrong type or out of range, or a change to an immutable field |
-| `missing-field` | a required field is missing |
+| `unknown-field` | a field that the schema does not have (built-in kinds and custom resources whose factory registered a schema) |
+| `invalid-value` | a value of the wrong type or out of range (or outside a schema's `enum`), or a change to an immutable field |
+| `missing-field` | a required field is missing (also a custom resource's `required` fields) |
+
+Custom resources written with a typed factory from a `cloudticon/k8s` release that registers schemas are checked against the factory's schema: `spec.parentRefs[0].name` style paths, no new codes. A resource whose factory registered no schema (hand-written `resource(…, { spec: {} as any })`, an older `cloudticon/k8s`) gets metadata checks only. `--validate=false` skips them.
 
 ### Packages and lock
 

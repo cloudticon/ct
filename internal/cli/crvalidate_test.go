@@ -1,0 +1,97 @@
+package cli
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cloudticon/ct/pkg/diag"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// crProject writes a package whose factories come from a fake runtime. With
+// hook=false the runtime never calls __ct_registerSchema, as an older
+// cloudticon/k8s does.
+func crProject(t *testing.T, hook bool, mainCt string) string {
+	t.Helper()
+	rt := string(readFixture(t, filepath.Join("testdata", "crvalidate", "runtime.ts")))
+	if !hook {
+		rt = "export const noop = 0;\n" + strings.ReplaceAll(rt, "(globalThis as any).__ct_registerSchema?.(apiVersion, kind, { spec: opts.spec });", "")
+	}
+	dir := writeProject(t, mainCt, map[string]string{"runtime.ts": rt})
+	return dir
+}
+
+const crMain = `import { resource, widgetSpec } from "./runtime";
+const widget = resource("example.io/v1", "Widget", { spec: widgetSpec });
+widget({ name: "w", namespace: "ns", size: 1, colour: "red" });
+`
+
+func TestTemplate_CustomResourceUnknownFieldReported(t *testing.T) {
+	dir := crProject(t, true, crMain)
+	_, _, err := runTemplateE2E(t, "demo", dir)
+	require.Error(t, err)
+	var list diag.List
+	require.True(t, errors.As(err, &list))
+	require.Len(t, list, 1)
+	d := list[0]
+	assert.Equal(t, "unknown-field", d.Code)
+	assert.Equal(t, "spec.colour", d.Path)
+	assert.Equal(t, "runtime.ts", d.File, "innermost frame is the factory runtime")
+	require.NotEmpty(t, d.Stack)
+	caller := d.Stack[len(d.Stack)-1]
+	assert.Equal(t, "main.ct", caller.File, "the chain ends at the factory call in main.ct")
+	assert.Equal(t, 3, caller.Line)
+	assert.Equal(t, ExitCodeError, ExitCode(err))
+}
+
+func TestTemplate_CustomResourceOtherProblems(t *testing.T) {
+	dir := crProject(t, true, `import { resource, widgetSpec } from "./runtime";
+const widget = resource("example.io/v1", "Widget", { spec: widgetSpec });
+widget({ name: "a", namespace: "ns" });
+widget({ name: "b", namespace: "ns", size: 1, mode: "medium" });
+widget({ name: "c", namespace: "ns", size: "big" });
+widget({ name: "d", namespace: "ns", size: 2, port: "50%" });
+widget({ name: "e", namespace: "ns", size: 2, port: 80, mode: undefined });
+`)
+	_, _, err := runTemplateE2E(t, "demo", dir)
+	var list diag.List
+	require.True(t, errors.As(err, &list))
+	var got []string
+	for _, d := range list {
+		got = append(got, d.Code+" "+d.Path)
+	}
+	assert.Equal(t, []string{"missing-field spec.size", "invalid-value spec.mode", "invalid-value spec.size"}, got)
+}
+
+func TestTemplate_CustomResourceValidateFalseRenders(t *testing.T) {
+	dir := crProject(t, true, crMain)
+	stdout, _, err := runTemplateE2E(t, "demo", dir, "--validate=false")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "colour: red")
+}
+
+func TestTemplate_HandWrittenSpecIsNotChecked(t *testing.T) {
+	dir := crProject(t, true, `import { resource } from "./runtime";
+const mw = resource("traefik.io/v1alpha1", "Middleware", { spec: {} as any });
+mw({ name: "m", namespace: "ns", anything: { goes: [1, "x"] } });
+`)
+	stdout, _, err := runTemplateE2E(t, "demo", dir)
+	require.NoError(t, err)
+	assert.Contains(t, stdout, "anything:")
+}
+
+func TestTemplate_NoHookRendersAsBefore(t *testing.T) {
+	withHook := crProject(t, true, crMain)
+	noHook := crProject(t, false, crMain)
+	_, _, err := runTemplateE2E(t, "demo", withHook)
+	require.Error(t, err)
+
+	got, _, err := runTemplateE2E(t, "demo", noHook)
+	require.NoError(t, err, "without the hook there is no schema to check")
+	want, _, err := runTemplateE2E(t, "demo", withHook, "--validate=false")
+	require.NoError(t, err)
+	assert.Equal(t, want, got, "same output as with validation off")
+}
