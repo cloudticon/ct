@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -174,6 +175,15 @@ func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error
 	if !renderedCurrent(rel) {
 		if err := r.ensureIsolation(ctx, rel.Namespace); err != nil {
 			return err
+		}
+		breaches, err := r.isolationBreaches(ctx, rel)
+		if err != nil {
+			return err
+		}
+		if len(breaches) > 0 {
+			msg := isolationMessage(breaches)
+			r.event(rel, corev1.EventTypeWarning, v1alpha1.ReasonIsolationBroken, "restore not started: "+msg)
+			return errors.New(msg)
 		}
 		attempt := restorePrefix + strconv.FormatInt(rel.Generation, 10)
 		ref := cm.Data[lastGoodRefKey]

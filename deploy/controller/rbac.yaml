@@ -24,7 +24,7 @@ rules:
     verbs: [create, update, get, list, watch]
   - apiGroups: [source.toolkit.fluxcd.io]
     resources: [externalartifacts/status]
-    verbs: [create, update, get]
+    verbs: [update, get]
   - apiGroups: [kustomize.toolkit.fluxcd.io]
     resources: [kustomizations]
     verbs: [get, list, watch]
@@ -37,13 +37,15 @@ rules:
   - apiGroups: [""]
     resources: [pods/log]
     verbs: [get]
-  # ConfigMaps and NetworkPolicies are read live, never cached: no list/watch.
+  # ConfigMaps and NetworkPolicies are read live, never cached: no watch.
+  # NetworkPolicies are listed (live) to check that no other policy opens
+  # the render pods.
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [create, update, delete, get]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
-    verbs: [create, update, delete, get]
+    verbs: [create, update, get, list]
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]

@@ -107,9 +107,9 @@ func TestManifestsRBAC(t *testing.T) {
 		"ct.cloudticon.com/ctreleases: get,list,update,watch",
 		"ct.cloudticon.com/ctreleases/status: get,update",
 		"kustomize.toolkit.fluxcd.io/kustomizations: get,list,watch",
-		"networking.k8s.io/networkpolicies: create,delete,get,update",
+		"networking.k8s.io/networkpolicies: create,get,list,update",
 		"source.toolkit.fluxcd.io/externalartifacts: create,get,list,update,watch",
-		"source.toolkit.fluxcd.io/externalartifacts/status: create,get,update",
+		"source.toolkit.fluxcd.io/externalartifacts/status: get,update",
 	}
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
@@ -128,12 +128,13 @@ func TestManifestsRBAC(t *testing.T) {
 		}
 	}
 
-	// ConfigMaps and NetworkPolicies are read live: no list/watch.
+	// ConfigMaps and NetworkPolicies are read live: no watch, and no list of
+	// ConfigMaps (NetworkPolicies are listed live for the isolation check).
 	for _, r := range cr.Rules {
 		for _, res := range r.Resources {
 			if res == "configmaps" || res == "networkpolicies" {
 				for _, v := range r.Verbs {
-					if v == "list" || v == "watch" {
+					if v == "watch" || (v == "list" && res == "configmaps") {
 						t.Fatalf("%s must not have %s", res, v)
 					}
 				}

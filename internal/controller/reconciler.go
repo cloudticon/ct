@@ -609,6 +609,17 @@ func (r *Reconciler) startRender(ctx context.Context, rel *v1alpha1.CtRelease, a
 	if err := r.updateMeta(ctx, rel); err != nil {
 		return err
 	}
+	breaches, err := r.isolationBreaches(ctx, rel)
+	if err != nil {
+		return err
+	}
+	if len(breaches) > 0 {
+		// Retried with backoff like a transient failure: the fix is in
+		// another NetworkPolicy, not in the spec.
+		r.setRendered(rel, metav1.ConditionFalse, v1alpha1.ReasonIsolationBroken, isolationMessage(breaches))
+		rel.Status.Diagnostics = nil
+		return nil
+	}
 	if err := r.createRenderJob(ctx, rel, rel.Spec.Image, rel.Spec.Image, values, attempt); err != nil {
 		return err
 	}
@@ -649,11 +660,11 @@ func parseAttempt(s string) (gen int64, n int) {
 }
 
 // transientFailure tells whether a failed Rendered condition may succeed on
-// retry without a spec change: timeouts and image pulls, except an invalid
-// image name.
+// retry without a spec change: timeouts, image pulls (except an invalid
+// image name) and a NetworkPolicy that breaks the render isolation.
 func transientFailure(c *metav1.Condition) bool {
 	switch c.Reason {
-	case v1alpha1.ReasonTimeout:
+	case v1alpha1.ReasonTimeout, v1alpha1.ReasonIsolationBroken:
 		return true
 	case v1alpha1.ReasonImagePullFailed:
 		return !strings.HasPrefix(c.Message, "InvalidImageName")

@@ -29,6 +29,7 @@ const (
 	ReasonApplyPending        = "ApplyPending"
 	ReasonNoKustomization     = "NoKustomization"
 	ReasonProgressing         = "Progressing"
+	ReasonIsolationBroken     = "IsolationBroken"
 )
 
 const (

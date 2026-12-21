@@ -92,8 +92,9 @@ func run(ctx context.Context, o options) error {
 		LeaderElection:         o.LeaderElect,
 		LeaderElectionID:       "ct-controller.ct.cloudticon.com",
 		// ConfigMaps and NetworkPolicies are read live: the controller has
-		// no list/watch on them (and caching all ConfigMaps would hold the
-		// whole cluster's data in memory).
+		// no watch on them (and caching all ConfigMaps would hold the whole
+		// cluster's data in memory). NetworkPolicies are listed live for the
+		// isolation check.
 		Client: client.Options{Cache: &client.CacheOptions{
 			DisableFor: []client.Object{&corev1.ConfigMap{}, &networkingv1.NetworkPolicy{}},
 		}},

@@ -1564,3 +1564,88 @@ func TestReconcileCapsPolicyViolations(t *testing.T) {
 		}
 	}
 }
+
+func appPolicy(name string, sel metav1.LabelSelector, types []networkingv1.PolicyType, egress []networkingv1.NetworkPolicyEgressRule, ingress []networkingv1.NetworkPolicyIngressRule) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "apps"},
+		Spec:       networkingv1.NetworkPolicySpec{PodSelector: sel, PolicyTypes: types, Egress: egress, Ingress: ingress},
+	}
+}
+
+func TestReconcileIsolationBroken(t *testing.T) {
+	allowAll := []networkingv1.NetworkPolicyEgressRule{{}}
+	allowIn := []networkingv1.NetworkPolicyIngressRule{{}}
+	exclude := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: LabelRender, Operator: metav1.LabelSelectorOpDoesNotExist}}}
+	tests := []struct {
+		name   string
+		policy *networkingv1.NetworkPolicy
+		broken bool
+	}{
+		{"all pods, egress allowed", appPolicy("allow-egress", metav1.LabelSelector{}, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, allowAll, nil), true},
+		{"all pods, ingress allowed (default policy types)", appPolicy("allow-in", metav1.LabelSelector{}, nil, nil, allowIn), true},
+		{"selects the render label", appPolicy("render", metav1.LabelSelector{MatchLabels: map[string]string{LabelRender: "true"}}, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, allowAll, nil), true},
+		{"excludes render pods", appPolicy("app", exclude, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, allowAll, nil), false},
+		{"other pods only", appPolicy("web", metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}, nil, nil, allowIn), false},
+		{"deny only", appPolicy("deny", metav1.LabelSelector{}, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, nil, nil), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newTestEnv(t, newRelease(), tt.policy)
+			e.reconcile()
+			rel := e.release()
+			if !tt.broken {
+				e.onlyJob()
+				wantCond(t, rel, v1alpha1.ConditionRendered, metav1.ConditionUnknown, v1alpha1.ReasonProgressing)
+				return
+			}
+			if jobs := e.jobs(); len(jobs) != 0 {
+				t.Fatalf("render Job started although NetworkPolicy %s opens render pods", tt.policy.Name)
+			}
+			if _, ok := e.configMap("meetme-ct-values-1-1"); ok {
+				t.Fatal("values ConfigMap created")
+			}
+			wantCond(t, rel, v1alpha1.ConditionRendered, metav1.ConditionFalse, v1alpha1.ReasonIsolationBroken)
+			if msg := cond(rel, v1alpha1.ConditionRendered).Message; !strings.Contains(msg, tt.policy.Name) {
+				t.Fatalf("message %q does not name the policy", msg)
+			}
+			if ev := strings.Join(e.drainEvents(), "\n"); !strings.Contains(ev, "Warning IsolationBroken") {
+				t.Fatalf("events:\n%s", ev)
+			}
+
+			// Removing the policy lets the render start after the backoff.
+			if err := e.c.Delete(e.ctx, tt.policy); err != nil {
+				t.Fatal(err)
+			}
+			e.reconcile()
+			if len(e.jobs()) != 0 {
+				t.Fatal("retried before the backoff")
+			}
+			e.now = e.now.Add(retryDelay(1) + time.Second)
+			e.reconcile()
+			if job := e.onlyJob(); job.Name != "meetme-render-1-2" {
+				t.Fatalf("job %q", job.Name)
+			}
+		})
+	}
+}
+
+func TestRestoreIsolationBroken(t *testing.T) {
+	rel := newRelease()
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Status.LastRenderedImage = "ghcr.io/krs2k/meetme-ct@" + testDigest
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(rel)}},
+		Data:       map[string]string{"values.yaml": "a: 1\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest},
+	}
+	open := appPolicy("allow-egress", metav1.LabelSelector{}, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, []networkingv1.NetworkPolicyEgressRule{{}}, nil)
+	e := newTestEnv(t, rel, lastGood, open)
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.jobs()) != 0 {
+		t.Fatal("restore Job started although isolation is broken")
+	}
+	if !e.r.restorePending(types.NamespacedName{Namespace: "apps", Name: "meetme"}) {
+		t.Fatal("restore not retried later")
+	}
+}

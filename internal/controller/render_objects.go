@@ -104,20 +104,22 @@ func jobName(release, attempt string) string {
 	return release + suffix
 }
 
+// renderPodLabels are the labels of a render Job and its pod.
+func renderPodLabels(rel *v1alpha1.CtRelease) map[string]string {
+	return map[string]string{
+		labelManagedBy: managedBy,
+		LabelRender:    "true",
+		LabelRelease:   releaseLabel(rel.Name),
+	}
+}
+
 // renderJob builds the isolated Job that renders image for rel. packageRef is
 // the reference written to the ct.cloudticon.com/package annotation of the
 // rendered objects: spec.image for a render of the spec, the reference of the
 // original render for a restore (which pulls image, the pinned digest).
 func renderJob(rel *v1alpha1.CtRelease, image, packageRef, cmName, attempt string) *batchv1.Job {
-	labels := map[string]string{
-		labelManagedBy: managedBy,
-		LabelRender:    "true",
-		LabelRelease:   releaseLabel(rel.Name),
-	}
-	podLabels := map[string]string{}
-	for k, v := range labels {
-		podLabels[k] = v
-	}
+	labels := renderPodLabels(rel)
+	podLabels := renderPodLabels(rel)
 
 	var pullSecrets []corev1.LocalObjectReference
 	if rel.Spec.PullSecretRef != nil {

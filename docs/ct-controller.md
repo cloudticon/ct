@@ -30,7 +30,7 @@ With GitOps, commit that file to the cluster repository (for example `infrastruc
 
 The controller runs in `ct-system`, one replica. Flags (defaults in brackets): `--metrics-addr` (`:8080`), `--probe-addr` (`:8081`, `/healthz` and `/readyz`), `--artifact-addr` (`:9090`), `--artifact-dir` (`/data`), `--artifact-base-url` (`http://ct-controller.ct-system.svc.cluster.local:9090`), `--leader-elect` (`true`).
 
-RBAC is a ClusterRole without any access to Secrets: `ctreleases` and their status, `externalartifacts`, `kustomizations` (read), `jobs`, `pods` and `pods/log` (read), `configmaps` and `networkpolicies` (get, create, update, delete, not cached, no list or watch), events, and a Lease in `ct-system` for leader election. The NetworkPolicy lets only the `flux-system` namespace reach port 9090.
+RBAC is a ClusterRole without any access to Secrets: `ctreleases` and their status, `externalartifacts`, `kustomizations` (read), `jobs`, `pods` and `pods/log` (read), `configmaps` (get, create, update, delete), `networkpolicies` (get, create, update, list), both read live and never cached (no watch), events, and a Lease in `ct-system` for leader election. The NetworkPolicy lets only the `flux-system` namespace reach port 9090.
 
 ### Flux feature gate
 
@@ -78,7 +78,7 @@ spec:
 
 The result lands in the namespace of the `CtRelease`; objects for another namespace, cluster-scoped objects and Secrets with data are rejected (`PolicyViolation`). `values` are visible in Git and in the resource, so they must not be secrets. Values merge in this order, the last wins: the package's `values.*`, the values baked in by `ct build --set`, then `spec.values`.
 
-A render starts when `metadata.generation` changes (image, values, timeout) or when the previous attempt failed with a transient error (`ImagePullFailed`, `Timeout`), retried with a backoff of up to 5 minutes. `RenderFailed` is not retried until the spec changes: the same image and values give the same error.
+A render starts when `metadata.generation` changes (image, values, timeout) or when the previous attempt failed with a transient error (`ImagePullFailed`, `Timeout`, `IsolationBroken`), retried with a backoff of up to 5 minutes. `RenderFailed` is not retried until the spec changes: the same image and values give the same error.
 
 ### Conditions and reasons
 
@@ -94,6 +94,7 @@ The reasons are part of the API of the resource.
 | | `OutputInvalid` | no valid result envelope in the pod log (bad checksum or size, over 4 MiB after gzip) |
 | | `PolicyViolation` | the result breaks the policy above; nothing is published |
 | | `Timeout` | the render did not finish within `spec.timeout` |
+| | `IsolationBroken` | another NetworkPolicy in the namespace selects the render pods and allows them traffic, so the render was not started; retried with backoff (see [Limits](#limits)) |
 | `Applied` | `Applied` | a Kustomization applied exactly this artifact revision |
 | | `ApplyPending` | the Kustomization has not applied this revision yet |
 | | `ApplyFailed` | the Kustomization reports an error (a denied kind, a failing health check); its message is copied |
@@ -185,5 +186,6 @@ Artifacts live in an `emptyDir`. After every successful render the controller re
 - State is in `emptyDir`: one replica, no persistence. The previous artifact is kept in memory only and is lost on restart.
 - The controller image is `linux/amd64` only: render Jobs run the package image, so it must be a `linux/amd64` image too.
 - The result goes to the namespace of the `CtRelease` only, namespaced kinds only.
+- Render isolation needs every NetworkPolicy of the namespace to leave the render pods alone. NetworkPolicies are additive: a policy of the application that selects the render pods (for example `podSelector: {}`) and allows any ingress or egress opens them, whatever `ct-render-isolation` says. Give such policies a `podSelector` that excludes the render label, for example `matchExpressions: [{ key: ct.cloudticon.com/render, operator: DoesNotExist }]`. Before every render the controller lists the namespace's NetworkPolicies; if one other than `ct-render-isolation` selects the render pods and allows traffic, it starts no Job and sets `Rendered=False` with `IsolationBroken`.
 - Render Jobs have no network and no service account token, run as UID 65532 with a read-only root filesystem, and are limited to 1 CPU, 512 MiB memory and 16 MiB ephemeral storage. A render longer than `spec.timeout` (at most 10 minutes) fails.
 - Flux `Alert` notifications are not configured by the controller.
