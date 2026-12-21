@@ -72,6 +72,9 @@ const (
 	// CodeVersionConflict: one package is imported at versions that load
 	// from different directories; a render loads one version per package.
 	CodeVersionConflict = "version-conflict"
+	// CodeRenderOutputTooLarge: a package image's render result does not
+	// fit the render contract's payload limit (4 MiB after gzip).
+	CodeRenderOutputTooLarge = "render-output-too-large"
 )
 
 // Frame is a position in a .ct/.ts source file.
