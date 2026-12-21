@@ -562,6 +562,12 @@ spec:
 - In a directory, files that are not Release documents (Helm templates, kustomize patches) are skipped; the same release name may appear once per directory, so `releases/<cluster>/<release>.yaml` renders each cluster separately.
 - Point Flux (`Kustomization.spec.path`) or Argo CD (an `ApplicationSet` git directory generator) at `rendered/<cluster>/<release>` or at an overlay that includes it.
 
+### Inside a package image — `ct contract render`
+
+`ct contract render` is the command the `CtRelease` controller runs inside a package image (built by `ct build`); it is not meant for interactive use. It renders the package in `<root>/package` (default root `/ct`) with the same rules as `ct render --locked --offline --annotate-source`, never allowing Secret data, and writes **only** the render-contract envelope to stdout: `CT-RESULT 1 BEGIN sha256=<hex> bytes=<n>`, the gzipped JSON payload (`contract`, `ct`, `ok`, `files`, `diagnostics`) as base64 lines of 4096 characters, `CT-RESULT 1 END`. The payload is limited to 4 MiB (4194304 bytes) after gzip; a larger result becomes an `ok:false` envelope with the `render-output-too-large` diagnostic.
+
+Values layers, lowest first: the package's own `values.json|yaml|yml`, `<root>/build-values.json` (an empty file or `{}` adds nothing), then `--values` (YAML; a missing file is skipped). Exit codes: `0` rendered; `1` the package has problems (the envelope has `ok:false`, no files and the diagnostics; nothing else is printed); `2` wrong arguments or an unknown `--contract` (no envelope).
+
 ## Development mode — `ct dev`
 
 Run live development workflows directly on cluster workloads from `dev.ct` (DevSpace-inspired):
@@ -631,6 +637,13 @@ ct render <release file|dir> [flags]
       --locked                fail unless every package's ct.lock pins exactly its imports
       --offline               never download packages: use vendor/ or the package cache only
       --annotate-source       annotate every object with the main.ct position that registered it
+
+ct contract render [flags]    (runs inside a package image; prints the result envelope on stdout)
+      --contract int          render contract version, 1 (required)
+      --release-name string   release name (required)
+      --namespace string      release namespace (required)
+      --values string         YAML values file from the release; skipped when missing
+      --package-ref string    package image reference, written to the ct.cloudticon.com/package annotation
 
 ct check [dir] [flags]
       --name string           release name for Release.name (default: the directory name)
@@ -741,6 +754,7 @@ pkg/
   cache/             URL import cache (CT_CACHE_DIR, commit-pinned entries)
   lock/              ct.lock, package content hash, lock/vendor/offline resolution
   release/           Release files read by ct render
+  rendercontract/    render contract v1: the result envelope of ct contract render
   packages/          import parsing and dependency sync
 ```
 

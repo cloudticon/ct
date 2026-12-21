@@ -1,0 +1,23 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    ct.cloudticon.com/package: ghcr.io/acme/api:1.0.0
+    ct.cloudticon.com/package-hash: sha256:dcee87ab352295084c6cf09f415188966ee3170eefd703a61dbf1bb9de650778
+    ct.cloudticon.com/release: shop/api
+    ct.cloudticon.com/source: main.ct:2:20
+  name: api-api
+  namespace: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - image: ghcr.io/acme/api
+          name: api
