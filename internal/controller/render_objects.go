@@ -56,20 +56,20 @@ func releaseLabel(name string) string {
 }
 
 // valuesData returns spec.values as YAML with sorted keys ("{}" when unset)
-// and the hash of that YAML in the form sha256:<hex>.
+// and the hash of that YAML in the form sha256:<hex>. Numbers keep their
+// text: the JSON is converted to YAML directly, without float64.
 func valuesData(rel *v1alpha1.CtRelease) (string, string, error) {
 	raw := []byte("{}")
 	if rel.Spec.Values != nil && len(bytes.TrimSpace(rel.Spec.Values.Raw)) > 0 {
-		raw = rel.Spec.Values.Raw
+		raw = bytes.TrimSpace(rel.Spec.Values.Raw)
 	}
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return "", "", fmt.Errorf("decode spec.values: %w", err)
+	if !json.Valid(raw) {
+		return "", "", fmt.Errorf("decode spec.values: invalid JSON")
 	}
-	if decoded == nil {
-		decoded = map[string]any{}
+	if bytes.Equal(raw, []byte("null")) {
+		raw = []byte("{}")
 	}
-	out, err := yaml.Marshal(decoded)
+	out, err := yaml.JSONToYAML(raw)
 	if err != nil {
 		return "", "", fmt.Errorf("encode spec.values: %w", err)
 	}

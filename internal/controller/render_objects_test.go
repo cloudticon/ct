@@ -262,6 +262,18 @@ func TestValuesDataDeterministic(t *testing.T) {
 	}
 }
 
+func TestValuesDataKeepsNumbers(t *testing.T) {
+	rel := testRelease()
+	rel.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"z":1.5,"big":9007199254740993,"neg":-9007199254740993,"f":0.1,"i":42}`)}
+	y, _, err := valuesData(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "big: 9007199254740993\nf: 0.1\ni: 42\nneg: -9007199254740993\nz: 1.5\n"; y != want {
+		t.Fatalf("yaml = %q, want %q", y, want)
+	}
+}
+
 func TestValuesDataEmpty(t *testing.T) {
 	for name, v := range map[string]*apiextensionsv1.JSON{
 		"nil":   nil,
