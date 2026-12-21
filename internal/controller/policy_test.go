@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/cloudticon/ct/pkg/rendercontract"
@@ -17,7 +18,10 @@ func testScope(gvk schema.GroupVersionKind) (bool, error) {
 	case "ClusterRole", "Namespace":
 		return false, nil
 	}
-	return false, errors.New("no matches for kind")
+	if gvk.Kind == "Flaky" {
+		return false, errors.New("discovery unavailable")
+	}
+	return false, &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
 }
 
 func TestCheckPolicy(t *testing.T) {
@@ -71,5 +75,20 @@ func TestCheckPolicy(t *testing.T) {
 				t.Errorf("Error() = %q lacks %q", err.Error(), pe.Violations[0])
 			}
 		})
+	}
+}
+
+func TestCheckPolicyTransientScopeError(t *testing.T) {
+	files := []rendercontract.File{{Name: "f.yaml", Content: "apiVersion: x.io/v1\nkind: Flaky\nmetadata:\n  name: f\n"}}
+	err := checkPolicy(files, "app", testScope)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	var pe *PolicyError
+	if errors.As(err, &pe) {
+		t.Fatalf("transient scope error must not be a PolicyError: %v", err)
+	}
+	if !strings.Contains(err.Error(), "discovery unavailable") {
+		t.Errorf("error lost its cause: %v", err)
 	}
 }

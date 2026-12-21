@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
@@ -25,14 +26,20 @@ type PolicyError struct {
 func (e *PolicyError) Error() string { return strings.Join(e.Violations, "; ") }
 
 // checkPolicy rejects output that would leave the CtRelease's namespace or
-// carry Secret data. kustomization.yaml is skipped. It returns *PolicyError.
+// carry Secret data. kustomization.yaml is skipped. Violations come back as
+// *PolicyError; a ScopeFunc error other than "no match" is returned wrapped
+// (not a *PolicyError) because it is transient.
 func checkPolicy(files []rendercontract.File, namespace string, scope ScopeFunc) error {
 	var violations []string
 	for _, f := range files {
 		if path.Base(f.Name) == "kustomization.yaml" {
 			continue
 		}
-		violations = append(violations, checkFile(f, namespace, scope)...)
+		v, err := checkFile(f, namespace, scope)
+		if err != nil {
+			return err
+		}
+		violations = append(violations, v...)
 	}
 	if len(violations) == 0 {
 		return nil
@@ -41,14 +48,14 @@ func checkPolicy(files []rendercontract.File, namespace string, scope ScopeFunc)
 	return &PolicyError{Violations: violations}
 }
 
-func checkFile(f rendercontract.File, namespace string, scope ScopeFunc) []string {
+func checkFile(f rendercontract.File, namespace string, scope ScopeFunc) ([]string, error) {
 	var obj map[string]any
 	if err := yaml.Unmarshal([]byte(f.Content), &obj); err != nil {
-		return []string{fmt.Sprintf("%s: not valid YAML: %v", f.Name, err)}
+		return []string{fmt.Sprintf("%s: not valid YAML: %v", f.Name, err)}, nil
 	}
 	u := unstructured.Unstructured{Object: obj}
 	if u.GetAPIVersion() == "" || u.GetKind() == "" {
-		return []string{fmt.Sprintf("%s: missing apiVersion or kind", f.Name)}
+		return []string{fmt.Sprintf("%s: missing apiVersion or kind", f.Name)}, nil
 	}
 	id := u.GetKind() + "/" + u.GetName()
 	gvk := u.GroupVersionKind()
@@ -59,8 +66,11 @@ func checkFile(f rendercontract.File, namespace string, scope ScopeFunc) []strin
 	}
 	namespaced, err := scope(gvk)
 	switch {
-	case err != nil:
+	case err != nil && meta.IsNoMatchError(err):
 		out = append(out, fmt.Sprintf("%s: unknown kind %s: %v", id, gvk.String(), err))
+	case err != nil:
+		// Not a verdict about the output (discovery failed): let the caller retry.
+		return nil, fmt.Errorf("resolve scope of %s %s: %w", gvk.String(), id, err)
 	case !namespaced:
 		out = append(out, fmt.Sprintf("%s: cluster-scoped objects are not allowed", id))
 	}
@@ -69,7 +79,7 @@ func checkFile(f rendercontract.File, namespace string, scope ScopeFunc) []strin
 			out = append(out, fmt.Sprintf("%s: Secret with data is not allowed", id))
 		}
 	}
-	return out
+	return out, nil
 }
 
 func nonEmpty(v any) bool {
