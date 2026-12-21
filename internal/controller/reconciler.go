@@ -135,14 +135,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 	}
-	if key := client.ObjectKeyFromObject(rel); r.restorePending(key) && !rel.Spec.Suspend {
+	if key := client.ObjectKeyFromObject(rel); r.restorePending(key) {
 		if err := r.restore(ctx, rel); err != nil {
 			return ctrl.Result{}, fmt.Errorf("restore last good state: %w", err)
 		}
 		r.markPendingRestore(key, false)
 	}
 	if rel.Spec.Suspend {
-		return ctrl.Result{}, nil
+		return r.reconcileSuspended(ctx, rel)
 	}
 	if controllerutil.AddFinalizer(rel, FinalizerArtifact) {
 		if err := r.updateMeta(ctx, rel); err != nil {
@@ -169,6 +169,49 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	return res, renderErr
+}
+
+// reconcileSuspended finishes the restore Jobs of a suspended CtRelease, so
+// its last good artifact comes back after a restart, and renders nothing
+// else. Without a restore Job it changes nothing.
+func (r *Reconciler) reconcileSuspended(ctx context.Context, rel *v1alpha1.CtRelease) (ctrl.Result, error) {
+	jobs, err := r.renderJobs(ctx, rel)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	var restores []*batchv1.Job
+	for i := range jobs {
+		if isRestoreJob(&jobs[i]) {
+			restores = append(restores, &jobs[i])
+		}
+	}
+	if len(restores) == 0 {
+		return ctrl.Result{}, nil
+	}
+	if controllerutil.AddFinalizer(rel, FinalizerArtifact) {
+		if err := r.updateMeta(ctx, rel); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	before := rel.Status.DeepCopy()
+	var res ctrl.Result
+	var jobErr error
+	for _, job := range restores {
+		done, err := r.checkJob(ctx, rel, job)
+		if err != nil {
+			jobErr = err
+			break
+		}
+		if !done {
+			res = ctrl.Result{RequeueAfter: pollInterval}
+		}
+	}
+	if !equality.Semantic.DeepEqual(before, &rel.Status) {
+		if err := r.Client.Status().Update(ctx, rel); err != nil {
+			return ctrl.Result{}, errors.Join(jobErr, err)
+		}
+	}
+	return res, jobErr
 }
 
 func (r *Reconciler) finalize(ctx context.Context, rel *v1alpha1.CtRelease) error {
@@ -423,7 +466,7 @@ func (r *Reconciler) publish(ctx context.Context, rel *v1alpha1.CtRelease, job *
 	}
 
 	restore := isRestoreJob(job)
-	if restore && renderedCurrent(rel) {
+	if restore && renderedCurrent(rel) && !rel.Spec.Suspend {
 		// The current spec already rendered: the restored, older state
 		// must not replace its artifact or last good state.
 		r.event(rel, corev1.EventTypeNormal, "RestoreSkipped", "the current spec is already rendered")

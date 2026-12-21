@@ -103,10 +103,10 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 
 // RestoreLastGood brings artifacts back after a restart, when the store is
 // empty. For every CtRelease with a recorded last good render whose current
-// spec is not rendered (Rendered is not True for its generation), it starts
-// a Job that renders that last good state again (pinned image and saved
-// values). The current spec of every such CtRelease is rendered again
-// afterwards. Call it once at startup, before the controller starts
+// spec is not rendered (Rendered is not True for its generation), or that
+// is suspended, it starts a Job that renders that last good state again
+// (pinned image and saved values). The current spec of every such CtRelease
+// is rendered again afterwards, once it is not suspended. Call it once at startup, before the controller starts
 // reconciling. A restore that fails for one CtRelease does not fail the
 // pass: that release is retried by Reconcile and is not rendered before it
 // succeeds. Only a failure to list the CtReleases is returned.
@@ -117,7 +117,7 @@ func (r *Reconciler) RestoreLastGood(ctx context.Context) error {
 	}
 	for i := range list.Items {
 		rel := &list.Items[i]
-		if rel.Status.LastRenderedImage == "" || rel.Spec.Suspend || !rel.DeletionTimestamp.IsZero() {
+		if rel.Status.LastRenderedImage == "" || !rel.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if err := r.restore(ctx, rel); err != nil {
@@ -172,7 +172,8 @@ func (r *Reconciler) restore(ctx context.Context, rel *v1alpha1.CtRelease) error
 	}
 	// A current spec that rendered before the restart gives its artifact
 	// back by rendering again; only otherwise is the last good state needed.
-	if !renderedCurrent(rel) {
+	// A suspended CtRelease renders no current spec, so it always restores.
+	if !renderedCurrent(rel) || rel.Spec.Suspend {
 		if err := r.ensureIsolation(ctx, rel.Namespace); err != nil {
 			return err
 		}

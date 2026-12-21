@@ -171,7 +171,7 @@ Flux must reach the controller's Service (`ct-system`, port 9090) from `flux-sys
 
 - Roll back: suspend the image automation (`flux suspend image update <name>`), set the previous tag in `CtRelease.spec.image` and commit. This is the same model as for plain images.
 - Hotfix of the application image without a new package: set the package's image value (for example `spec.values.image`) in the `CtRelease`.
-- `spec.suspend: true` stops reconciling the `CtRelease`; the published artifact stays.
+- `spec.suspend: true` stops rendering the `CtRelease`; the published artifact stays, also after a controller restart (the last good state is restored, the current spec is not rendered until `suspend` is `false` again).
 
 ## After a restart
 

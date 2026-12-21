@@ -1649,3 +1649,56 @@ func TestRestoreIsolationBroken(t *testing.T) {
 		t.Fatal("restore not retried later")
 	}
 }
+
+// TestRestoreSuspended: a suspended CtRelease gets its last good artifact
+// back after a restart, and its current spec is not rendered.
+func TestRestoreSuspended(t *testing.T) {
+	rel := newRelease()
+	rel.Generation = 2
+	rel.Spec.Suspend = true
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "1-1"}
+	rel.Status = v1alpha1.CtReleaseStatus{
+		ObservedGeneration: 1,
+		LastRenderedImage:  "ghcr.io/krs2k/meetme-ct@" + testDigest,
+		Conditions: []metav1.Condition{{
+			Type: v1alpha1.ConditionRendered, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonRendered,
+			Message: "rendered", ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(t0.Add(-time.Hour)),
+		}},
+	}
+	lastGood := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "meetme-ct-last-good", Namespace: "apps", OwnerReferences: []metav1.OwnerReference{ownerRef(rel)}},
+		Data: map[string]string{"values.yaml": "replicas: 2\n", "image": "ghcr.io/krs2k/meetme-ct@" + testDigest,
+			"ref": "ghcr.io/krs2k/meetme-ct:main-abc"},
+	}
+	e := newTestEnv(t, rel, lastGood)
+	if err := e.r.RestoreLastGood(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	job := e.onlyJob()
+	if job.Name != "meetme-render-restore-2" {
+		t.Fatalf("job %q, want the restore", job.Name)
+	}
+	e.finishJob(job, jobLogs(t, okPayload()), testDigest)
+	e.reconcile()
+
+	ea, ok := e.externalArtifact()
+	if !ok {
+		t.Fatal("artifact of a suspended CtRelease not restored")
+	}
+	wantRev := "main-abc@" + testDigest + "/values@" + valuesHashOf("replicas: 2\n")
+	if rev, _, _ := unstructured.NestedString(ea.Object, "status", "artifact", "revision"); rev != wantRev {
+		t.Fatalf("revision %q, want %q", rev, wantRev)
+	}
+	if got := e.release(); got.Status.Artifact == nil || got.Status.Artifact.Revision != wantRev {
+		t.Fatalf("status.artifact %+v", got.Status.Artifact)
+	}
+	if files := storeFiles(t, e.dir); len(files) != 1 {
+		t.Fatalf("store files %v", files)
+	}
+	// The current spec stays unrendered while suspended.
+	e.reconcile()
+	if jobs := e.jobs(); len(jobs) != 0 {
+		t.Fatalf("suspended CtRelease rendered: %s", jobs[0].Name)
+	}
+}
