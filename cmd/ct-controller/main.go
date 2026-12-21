@@ -11,14 +11,17 @@ import (
 	"os"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -91,6 +94,7 @@ func run(ctx context.Context, o options) error {
 		HealthProbeBindAddress: o.ProbeAddr,
 		LeaderElection:         o.LeaderElect,
 		LeaderElectionID:       "ct-controller.ct.cloudticon.com",
+		Cache:                  cacheOptions(),
 		// ConfigMaps and NetworkPolicies are read live: the controller has
 		// no watch on them (and caching all ConfigMaps would hold the whole
 		// cluster's data in memory). NetworkPolicies are listed live for the
@@ -134,6 +138,17 @@ func run(ctx context.Context, o options) error {
 		return err
 	}
 	return mgr.Start(ctx)
+}
+
+// cacheOptions caches only render Jobs and their pods: the controller reads
+// no other Job or Pod, and caching every one in the cluster would cost
+// memory for nothing.
+func cacheOptions() cache.Options {
+	render := labels.SelectorFromSet(labels.Set{controller.LabelRender: "true"})
+	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+		&batchv1.Job{}: {Label: render},
+		&corev1.Pod{}:  {Label: render},
+	}}
 }
 
 // scopeFunc tells from the REST mapper whether a kind is namespaced.
