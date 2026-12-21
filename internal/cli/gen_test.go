@@ -569,6 +569,29 @@ func TestGenCRD_ControlCharacterInName(t *testing.T) {
 	assert.Empty(t, listFiles(t, out))
 }
 
+func TestGenCRD_LineSeparatorControlCharacter(t *testing.T) {
+	for _, sep := range []string{"\u2028", "\u2029"} {
+		dir := t.TempDir()
+		bad := filepath.Join(dir, "a"+sep+"b.yaml")
+		require.NoError(t, os.WriteFile(bad, []byte(crdYAML("x.io", "Apple")), 0o644))
+		out := filepath.Join(t.TempDir(), "resources")
+		err := runGen(t, "crd", bad, "-o", out)
+		require.Error(t, err)
+		assert.Equal(t, ExitCodeUsage, ExitCode(err))
+		assert.Empty(t, listFiles(t, out))
+
+		err = runGen(t, "crd", "https://example.com/a"+sep+"b.yaml", "-o", out)
+		require.Error(t, err)
+		assert.Equal(t, ExitCodeUsage, ExitCode(err))
+
+		err = runGen(t, "crd", dir, "-o", out)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "control character")
+		assert.Equal(t, ExitCodeError, ExitCode(err))
+		assert.Empty(t, listFiles(t, out))
+	}
+}
+
 func TestGenCRD_RedirectToHTTPRefused(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(readFixture(t, filepath.Join(genCRDFixtures, certManagerCRD)))

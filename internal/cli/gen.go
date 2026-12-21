@@ -396,8 +396,12 @@ func isURL(s string) bool {
 
 // hasControl reports whether s holds a control character (a newline among
 // them), which would break or forge the header line it is written into.
+// U+2028 and U+2029 are not control characters to Unicode but end a line
+// comment in JavaScript, so they count too.
 func hasControl(s string) bool {
-	return strings.IndexFunc(s, unicode.IsControl) >= 0
+	return strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) >= 0
 }
 
 // download reads an https URL, at most maxDownloadBytes.

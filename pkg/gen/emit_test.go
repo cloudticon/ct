@@ -275,6 +275,8 @@ func TestFactoryName(t *testing.T) {
 		"VolumeAttachment":        "volumeAttachment",
 		"URL":                     "url",
 		"ServiceCIDR":             "serviceCIDR",
+		"Resource":                "resource_",
+		"Z":                       "z_",
 		"":                        "",
 	} {
 		if got := factoryName(kind); got != want {
