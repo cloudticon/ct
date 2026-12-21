@@ -22,6 +22,49 @@ type Schema struct {
 	Ref                  string             `json:"$ref,omitempty"`
 	IntOrString          bool               `json:"x-kubernetes-int-or-string,omitempty"`
 	PreserveUnknown      bool               `json:"x-kubernetes-preserve-unknown-fields,omitempty"`
+	// Default is the raw default value, kept only to tell whether a
+	// property has one; the generator never emits it.
+	Default json.RawMessage `json:"default,omitempty"`
+}
+
+// hasDefault reports whether s has a default value (null is none).
+func (s *Schema) hasDefault() bool {
+	d := bytes.TrimSpace(s.Default)
+	return len(d) > 0 && !bytes.Equal(d, []byte("null"))
+}
+
+// dropDefaultedRequired removes from every required list under s (nested
+// objects, array items, additionalProperties, allOf and oneOf included) the
+// properties whose schema has a default. The API server applies structural
+// defaults before it validates, so such a field may be left out.
+func dropDefaultedRequired(s *Schema) {
+	if s == nil {
+		return
+	}
+	if len(s.Required) > 0 {
+		kept := s.Required[:0:0]
+		for _, name := range s.Required {
+			if p := s.Properties[name]; p != nil && p.hasDefault() {
+				continue
+			}
+			kept = append(kept, name)
+		}
+		if len(kept) == 0 {
+			kept = nil
+		}
+		s.Required = kept
+	}
+	for _, p := range s.Properties {
+		dropDefaultedRequired(p)
+	}
+	dropDefaultedRequired(s.Items)
+	dropDefaultedRequired(s.AdditionalProperties)
+	for _, sub := range s.AllOf {
+		dropDefaultedRequired(sub)
+	}
+	for _, sub := range s.OneOf {
+		dropDefaultedRequired(sub)
+	}
 }
 
 // UnmarshalJSON decodes a schema. additionalProperties may be a schema or a

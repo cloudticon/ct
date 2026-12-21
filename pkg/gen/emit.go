@@ -294,11 +294,16 @@ func factoryName(kind string) string {
 		n--
 	}
 	name := strings.ToLower(kind[:n]) + kind[n:]
-	if reservedWords[name] {
+	if reservedWords[name] || importedNames[name] {
 		name += "_"
 	}
 	return name
 }
+
+// importedNames are the bindings every generated module imports
+// (`import { resource, z } from ...`); a factory with one of them would
+// redeclare the import.
+var importedNames = map[string]bool{"resource": true, "z": true}
 
 // reservedWords are the names a factory cannot have: the ES2022 reserved
 // words, including those reserved only in strict mode and in modules (the

@@ -234,7 +234,7 @@ Then import the generated module from `main.ct`. `--import` is the module the ge
 - Each served version with an `openAPIV3Schema` gets a kind; versions without one are skipped. The group must be a DNS subdomain (or empty/`core`) and the version a DNS label. The kind must be a capital ASCII letter followed by ASCII letters and digits (`Certificate`, `V1Thing`); anything else (a hyphen, an underscore, an empty kind) is an error naming the CRD. The scope must be `Namespaced` (the default when missing) or `Cluster`.
 - Two group-versions whose output file is the same (`foo.io` and `foo-io` both give `foo-io/v1.ts`) are an error naming both, and nothing is written; generate them into different `-o` directories.
 - Only https URLs are downloaded; any other scheme is a usage error (exit 2), and a redirect to anything but https is an error. A URL with user information (`https://user:token@host/...`) is a usage error: the URL, including any query string, is written into the generated header, so do not put secrets in it.
-- A source whose name holds a control character (a newline, an escape) is refused: a usage error for an argument, an error for a file found in a directory.
+- A source whose name holds a control character (a newline, an escape) or a line separator (U+2028, U+2029) is refused: a usage error for an argument, an error for a file found in a directory.
 
 Every file starts with a header and then `/* eslint-disable */` and the import line:
 
@@ -245,17 +245,33 @@ Every file starts with a header and then `/* eslint-disable */` and the import l
 
 Sources are named reproducibly, never by an absolute path: a URL as given, a file argument by its base name (`./crds/cert.yaml` → `cert.yaml`), and a file found in a directory argument by its slash-separated path under that directory, prefixed by the directory's base name (`ct gen crd ./crds` names `./crds/a/crd.yaml` as `crds/a/crd.yaml`; `ct gen crd .` names it `a/crd.yaml`). Errors use the same names.
 
-Each kind becomes `export const <name> = resource(...)`, where `<name>` is the kind with its leading capitals lowercased, keeping the last one when a lowercase letter follows: `ConfigMap` → `configMap`, `CSIDriver` → `csiDriver`, `IPAddress` → `ipAddress`, `URL` → `url`. A name that is a JavaScript reserved word (the ES2022 reserved words, including those reserved in strict mode and in modules, such as `function`, `package`, `class`, `delete`, `enum`, `interface`, `static`, `await`, plus `arguments` and `eval`) gets a `_` suffix: `Function` → `function_`, `Package` → `package_`. Two kinds of one group/version that get the same name (`URL` and `Url`) are an error naming both.
+Each kind becomes `export const <name> = resource(...)`, where `<name>` is the kind with its leading capitals lowercased, keeping the last one when a lowercase letter follows: `ConfigMap` → `configMap`, `CSIDriver` → `csiDriver`, `IPAddress` → `ipAddress`, `URL` → `url`. A name that is a JavaScript reserved word (the ES2022 reserved words, including those reserved in strict mode and in modules, such as `function`, `package`, `class`, `delete`, `enum`, `interface`, `static`, `await`, plus `arguments` and `eval`) gets a `_` suffix: `Function` → `function_`, `Package` → `package_`. The names `resource` and `z`, which every generated module imports, get the suffix too: `Resource` → `resource_`, `Z` → `z_`. Two kinds of one group/version that get the same name (`URL` and `Url`) are an error naming both.
 
 A `ct gen crd` header lists every source that contributed kinds to the group/version, sorted, as `<source> (sha256:<hex>)` joined by `, `. The output carries no timestamp, local path or ct version, and kinds and properties are sorted, so the same input gives the same bytes.
 
 How schemas become types:
 
-- No defaults are emitted: the server applies them, and a default would make a required field optional.
-- A property is `.optional()` exactly when it is not in `required`.
+- No defaults are emitted: the server applies them.
+- A property is `.optional()` exactly when it is not in `required`. `ct gen crd` drops from `required` every property whose schema has a `default` (at any depth: nested objects, array items, `additionalProperties`), because the API server applies a CRD's structural defaults before it validates: such a field may be left out, and the schema the factory registers does not require it either. `ct gen kube` keeps `required` as the OpenAPI files write it.
 - `x-kubernetes-int-or-string` (and the Quantity `oneOf` of string and number) becomes `z.intOrString()`.
 - `x-kubernetes-preserve-unknown-fields`, a schema with no type, properties, items or additionalProperties, and a `$ref` cycle become `z.unknown()`.
 - Property names that are not identifiers are written as quoted keys.
+
+### Schemas for validation: the `__ct_registerSchema` hook
+
+A library that defines resource factories can let ct check the custom resources they write. When it defines a factory, it calls the optional global hook:
+
+```ts
+globalThis.__ct_registerSchema?.(apiVersion, kind, { spec?, topLevel?, status? });
+```
+
+- `apiVersion` and `kind` name the kind (`"gateway.networking.k8s.io/v1"`, `"HTTPRoute"`); each part is an OpenAPI v3 object schema: `spec` for the object's `spec`, `topLevel` for its other top-level fields (all but `apiVersion`, `kind`, `metadata`, `spec` and `status`, e.g. a `data` field), `status` for its status (not checked). Parts may be left out.
+- Call it with `?.`: older ct versions do not define the hook, and it returns nothing. Arguments of the wrong type are ignored.
+- The first registration of a kind is kept; registering the same schema again changes nothing. A different schema for a kind already registered marks the kind as conflicting: its objects then get the metadata checks only, so the result never depends on the order in which modules run.
+- Kinds of built-in groups (the core group `v1`, `apps/v1`, `networking.k8s.io/v1` and every other group of the Kubernetes API) are ignored: ct checks them from the Kubernetes Go types.
+- The schema is read as a structural schema: `properties`, `required`, `additionalProperties`, `items`, `type`, `enum`, `x-kubernetes-int-or-string` and `x-kubernetes-preserve-unknown-fields`. A field the schema does not have is `unknown-field`, a wrong type or a value outside `enum` is `invalid-value`, a missing required field is `missing-field`; formats, patterns, lengths and CEL rules are left to the API server. Do not list a field with a `default` in `required`: the API server fills it in before it validates. Details: [Diagnostics](diagnostics.md).
+
+`cloudticon/k8s` releases that register schemas call the hook from `resource()`, so every factory generated by `ct gen crd` and `ct gen kube` registers its schema.
 
 ## Typical setups
 

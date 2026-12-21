@@ -192,7 +192,7 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 		problems = append(problems, dups...)
 	}
 	if opts.validate {
-		problems = append(problems, validate.Resources(result.Resources, result.Origin)...)
+		problems = append(problems, validate.Resources(result.Resources, result.Origin, result.Schemas)...)
 	}
 	if len(problems) > 0 {
 		return nil, nil, problems

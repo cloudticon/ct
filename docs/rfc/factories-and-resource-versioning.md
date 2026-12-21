@@ -62,6 +62,7 @@ Each is a separate implementation plan under `docs/superpowers/plans/`, in this 
 
 1. ct: monorepo directory packages with prefixed tags; one version per package (`version-conflict`, selection in `ct lock`).
 2. ct: `ct gen crd` / `ct gen kube` in Go; tagged `cloudticon/k8s` `v1.36`–`v1.38`.
-3. `cloudticon/crds` starting with `gateway-api`; validation of custom resources in ct from generated schemas; `kubeVersion` for validation.
+3. `cloudticon/crds` starting with `gateway-api`; validation of custom resources in ct from the schemas their factories register.
+3b. `kubeVersion` for validation of built-in kinds and `k8s.io/*` at the newest supported minor.
 4. `k8s-factories@v1` core (app kinds, config, env, secret, probe, expose via Gateway API, policy, patch).
 5. Adapters: externalSecrets, ingress, serviceMonitor, infisical; `createPlatform`.

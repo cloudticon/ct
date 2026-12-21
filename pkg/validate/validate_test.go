@@ -22,7 +22,7 @@ func obj(t *testing.T, js string) manifest.Resource {
 
 func validateOne(t *testing.T, js string) diag.List {
 	t.Helper()
-	return validate.Resources([]manifest.Resource{obj(t, js)}, nil)
+	return validate.Resources([]manifest.Resource{obj(t, js)}, nil, nil)
 }
 
 const deployment = `{
@@ -81,7 +81,7 @@ func TestValidate_AcceptsValidObjects(t *testing.T) {
 	for _, js := range valid {
 		res := obj(t, js)
 		t.Run(manifest.Ref(res), func(t *testing.T) {
-			assert.Empty(t, validate.Resources([]manifest.Resource{res}, nil))
+			assert.Empty(t, validate.Resources([]manifest.Resource{res}, nil, nil))
 		})
 	}
 }
@@ -300,7 +300,7 @@ func TestValidate_PointsAtOrigin(t *testing.T) {
 		{{File: "lib/cm.ct", Line: 2, Column: 3}, {File: "main.ct", Line: 7, Column: 1}},
 	}
 
-	got := validate.Resources(resources, func(i int) []diag.Frame { return origins[i] })
+	got := validate.Resources(resources, func(i int) []diag.Frame { return origins[i] }, nil)
 
 	require.Len(t, got, 1)
 	assert.Equal(t, "lib/cm.ct", got[0].File)
@@ -315,7 +315,7 @@ func TestValidate_DoesNotMutateInput(t *testing.T) {
 	res := obj(t, `{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "web"}, "spec": {"replicas": "3"}}`)
 	before, _ := json.Marshal(res)
 
-	validate.Resources([]manifest.Resource{res}, nil)
+	validate.Resources([]manifest.Resource{res}, nil, nil)
 
 	after, _ := json.Marshal(res)
 	assert.JSONEq(t, string(before), string(after))

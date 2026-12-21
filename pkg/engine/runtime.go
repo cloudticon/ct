@@ -61,6 +61,12 @@ type Result struct {
 	// Origins[i] is the call chain in the user's own files (innermost first,
 	// imported packages left out) that registered Resources[i].
 	Origins [][]diag.Frame
+	// Schemas holds the schemas that factories registered with
+	// __ct_registerSchema, keyed by "apiVersion/kind". Kinds of built-in
+	// groups are not kept. A nil value marks a kind whose factories
+	// registered different schemas: none of its objects is checked against
+	// a schema. Never nil.
+	Schemas map[string]map[string]any
 }
 
 // Origin returns the call chain that registered resource i, or nil.
@@ -95,7 +101,7 @@ func Render(opts ExecuteOpts) (*Result, error) {
 	}
 	vm.SetTimeSource(now)
 	vm.SetRandSource(seededRandom())
-	origins := injectGlobals(vm, opts)
+	origins, schemas := injectGlobals(vm, opts)
 
 	prg, err := goja.Compile(bundleName, opts.JSCode, false)
 	if err != nil {
@@ -130,7 +136,7 @@ func Render(opts ExecuteOpts) (*Result, error) {
 		return nil, diag.Errorf(diag.CodeInvalidResource, "%v", err)
 	}
 
-	result := &Result{Resources: resources}
+	result := &Result{Resources: resources, Schemas: schemas}
 	if len(*origins) == len(resources) {
 		result.Origins = *origins
 	}
@@ -183,7 +189,7 @@ func checkDuplicates(result *Result) error {
 	return list
 }
 
-func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) *[][]diag.Frame {
+func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) (*[][]diag.Frame, schemaRegistry) {
 	h := NewJSHelper(vm)
 	h.DefineArray("__ct_resources")
 	// The script may write to Values; give it its own copy so the caller's
@@ -200,7 +206,9 @@ func injectGlobals(vm *goja.Runtime, opts ExecuteOpts) *[][]diag.Frame {
 		"namespace": opts.Namespace,
 	})
 	defineHashedName(h)
-	return trackRegistrations(vm, opts.SourceDir)
+	schemas := schemaRegistry{}
+	defineRegisterSchema(h, schemas)
+	return trackRegistrations(vm, opts.SourceDir), schemas
 }
 
 // trackRegistrations wraps __ct_resources.push to remember which line of the
