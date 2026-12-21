@@ -273,7 +273,7 @@ Obraz pakietu musi trafić do rejestru po obrazie aplikacji, żeby render nie ws
 
 - Wycofanie: `flux suspend image update apps`, ustawić w `CtRelease.spec.image` poprzedni tag, commit. To ten sam model co dziś przy obrazach.
 - Hotfix obrazu aplikacji bez nowego pakietu: `values.image` w `CtRelease`.
-- Wycofanie całego pilota: przywrócić w `apps/meetme` `rendered/krs/meetme` i stare pliki z historii, usunąć `ct-apply.yaml` i `ct-release.yaml` (z adnotacją przeciw prune, patrz 4.12).
+- Wycofanie całego pilota: przywrócić w `apps/meetme` `rendered/krs/meetme` i stare pliki z historii, usunąć `ct-apply.yaml` i `ct-release.yaml` (z adnotacją przeciw prune, patrz 4.13).
 
 ### 4.12 Kolejność wydania
 
@@ -300,7 +300,7 @@ Cały ten ciąg najpierw próbujemy na kind (4.14).
 
 - Jednostkowe w ct: `ct build` (odtwarzalny digest, zawartość warstwy, `--set`, odmowa bez locka), `pkg/rendercontract` (koperta: zapis, odczyt, ucięcie, zła suma, za duży wynik), `ct contract render` (golden, w tym błąd z plikiem i linią), łączenie wartości (pakiet < build < release).
 - Kontroler: testy reconcile na fake kliencie controller-runtime (tabele: sukces, błąd renderu, `Applied` z Kustomization, odtworzenie ostatniego dobrego stanu po restarcie, timeout, ucięta koperta, nieznany kontrakt, naruszenie polityki, brak zmiany przy tym samym specu), serwer artefaktów.
-- E2E na kind, wyłącznie z osobnym `KUBECONFIG` i `--context kind-ct-test`: lokalny rejestr, Flux `v2.10.2`, kontroler, `ct build` przykładowego pakietu, `CtRelease`, Kustomization z `ExternalArtifact`, sprawdzenie obiektów; błąd renderu nie zmienia klastra; NetworkPolicy faktycznie blokuje ruch Joba (w kind z CNI, które ją egzekwuje); próba migracji z 4.12.
+- E2E na kind, wyłącznie z osobnym `KUBECONFIG` i `--context kind-ct-test`: lokalny rejestr, Flux `v2.10.2`, kontroler, `ct build` przykładowego pakietu, `CtRelease`, Kustomization z `ExternalArtifact`, sprawdzenie obiektów; błąd renderu nie zmienia klastra; NetworkPolicy faktycznie blokuje ruch Joba (w kind z CNI, które ją egzekwuje); próba migracji z 4.13.
 - Kontrola z `AGENTS.md` (gofmt, vet, `go test -race`, build) dla każdej zmiany.
 
 ## 5. Rozważone podejścia
