@@ -2,7 +2,10 @@ package rendercontract_test
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
@@ -150,4 +153,49 @@ func TestArgsArgv(t *testing.T) {
 	assert.Equal(t, []string{"--contract", "1", "--release-name", "app", "--namespace", "prod", "--values", "/ct/values/values.yaml"}, a.Argv())
 	a.PackageRef = "ghcr.io/acme/app:1.0"
 	assert.Equal(t, []string{"--contract", "1", "--release-name", "app", "--namespace", "prod", "--values", "/ct/values/values.yaml", "--package-ref", "ghcr.io/acme/app:1.0"}, a.Argv())
+}
+
+func TestDecodeDeclaredBytesTooLarge(t *testing.T) {
+	out := encode(t, samplePayload())
+	i := strings.Index(out, "bytes=")
+	j := strings.Index(out[i:], "\n")
+	bad := out[:i] + "bytes=99999999999999" + out[i+j:]
+	_, err := rendercontract.Decode([]byte(bad))
+	assert.ErrorIs(t, err, rendercontract.ErrOversize)
+}
+
+func TestDecodeDeclaredBytesLargerThanActual(t *testing.T) {
+	out := encode(t, samplePayload())
+	i := strings.Index(out, "bytes=")
+	j := strings.Index(out[i:], "\n")
+	bad := out[:i] + "bytes=50000000" + out[i+j:]
+	_, err := rendercontract.Decode([]byte(bad))
+	assert.ErrorIs(t, err, rendercontract.ErrChecksum)
+}
+
+func TestDecodeOversizedCompressedBody(t *testing.T) {
+	line := strings.Repeat("A", rendercontract.LineWidth)
+	var b strings.Builder
+	b.WriteString("CT-RESULT 1 BEGIN sha256=00 bytes=10\n")
+	for i := 0; i < 1600; i++ { // ~6.5 MB of base64
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("CT-RESULT 1 END\n")
+	_, err := rendercontract.Decode([]byte(b.String()))
+	assert.ErrorIs(t, err, rendercontract.ErrOversize)
+}
+
+func TestDecodeGzipBomb(t *testing.T) {
+	// 200 MiB of zeros gzips to ~200 KiB, far below the compressed cap.
+	var zb bytes.Buffer
+	zw := gzip.NewWriter(&zb)
+	chunk := make([]byte, 1<<20)
+	for i := 0; i < 200; i++ {
+		_, _ = zw.Write(chunk)
+	}
+	require.NoError(t, zw.Close())
+	enc := base64.StdEncoding.EncodeToString(zb.Bytes())
+	log := fmt.Sprintf("CT-RESULT 1 BEGIN sha256=00 bytes=%d\n%s\nCT-RESULT 1 END\n", rendercontract.MaxRawBytes, enc)
+	_, err := rendercontract.Decode([]byte(log))
+	assert.ErrorIs(t, err, rendercontract.ErrChecksum, "decompression stops at the declared size")
 }

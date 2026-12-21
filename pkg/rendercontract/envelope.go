@@ -27,9 +27,18 @@ var (
 	ErrNoEnvelope = errors.New("render contract: no CT-RESULT envelope in the output")
 	// ErrTruncated: the envelope has no END line or fewer bytes than declared.
 	ErrTruncated = errors.New("render contract: envelope is truncated")
+	// ErrOversize: the envelope declares or holds more data than the
+	// contract allows (compressed above MaxPayloadBytes, or raw above MaxRawBytes).
+	ErrOversize = errors.New("render contract: envelope exceeds the size limits")
 	// ErrChecksum: the payload does not match the declared sha256 or size.
 	ErrChecksum = errors.New("render contract: envelope checksum mismatch")
 )
+
+// MaxRawBytes caps the decompressed JSON payload Decode accepts, whatever
+// bytes= declares. The log is untrusted input: 64 MiB is 16x the compressed
+// limit (JSON of manifests compresses well beyond that) yet small enough for
+// the controller to hold safely.
+const MaxRawBytes = 64 << 20
 
 // TooLargeError: the gzip-compressed payload exceeds MaxPayloadBytes.
 type TooLargeError struct{ Bytes int }
@@ -128,6 +137,10 @@ func Decode(log []byte) (Payload, error) {
 	if wantSum == "" || wantBytes < 0 {
 		return Payload{}, ErrChecksum
 	}
+	if wantBytes > MaxRawBytes {
+		return Payload{}, ErrOversize
+	}
+	maxEnc := base64.StdEncoding.EncodedLen(MaxPayloadBytes)
 
 	var enc strings.Builder
 	ended := false
@@ -136,6 +149,9 @@ func Decode(log []byte) (Payload, error) {
 		if l == endLine {
 			ended = true
 			break
+		}
+		if enc.Len()+len(l) > maxEnc {
+			return Payload{}, ErrOversize
 		}
 		enc.WriteString(l)
 	}
