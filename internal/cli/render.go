@@ -290,8 +290,11 @@ func inputsHash(pkgDir string, inputs []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
+		// Resolve the directory, not the file: a file that is a symlink keeps
+		// its own name. A values file mounted from a ConfigMap resolves to a
+		// timestamped directory that differs in every pod.
+		if real, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+			abs = filepath.Join(real, filepath.Base(abs))
 		}
 		name := engine.DisplayPath(abs, absPkg)
 		if filepath.IsAbs(name) {

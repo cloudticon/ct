@@ -317,3 +317,31 @@ func TestRenderPackageExplicitValues(t *testing.T) {
 	assert.Contains(t, cm, "ct.cloudticon.com/release: prod/app")
 	assert.Contains(t, string(out["kustomization.yaml"]), "v1-ConfigMap-cfg.yaml")
 }
+
+// TestInputsHashConfigMapVolume checks that a values file mounted from a
+// ConfigMap (values.yaml -> ..data/values.yaml, ..data -> ..<timestamp>, as
+// the kubelet lays it out) hashes the same in every pod: the timestamped
+// directory the symlinks resolve to must not enter the hash.
+func TestInputsHashConfigMapVolume(t *testing.T) {
+	root := t.TempDir()
+	pkg := filepath.Join(root, "package")
+	values := filepath.Join(root, "values")
+	require.NoError(t, os.MkdirAll(pkg, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkg, "main.ct"), []byte("// x\n"), 0o644))
+	mount := func(ts string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(values, ts), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(values, ts, "values.yaml"), []byte("a: 1\n"), 0o644))
+		_ = os.Remove(filepath.Join(values, "..data"))
+		require.NoError(t, os.Symlink(ts, filepath.Join(values, "..data")))
+	}
+	mount("..2026_12_21_10_00_00.1")
+	require.NoError(t, os.Symlink(filepath.Join("..data", "values.yaml"), filepath.Join(values, "values.yaml")))
+	inputs := []string{filepath.Join(pkg, "main.ct"), filepath.Join(values, "values.yaml")}
+
+	first, err := inputsHash(pkg, inputs)
+	require.NoError(t, err)
+	mount("..2026_12_21_11_00_00.2")
+	second, err := inputsHash(pkg, inputs)
+	require.NoError(t, err)
+	assert.Equal(t, first, second)
+}
