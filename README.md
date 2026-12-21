@@ -568,6 +568,24 @@ spec:
 
 Values layers, lowest first: the package's own `values.json|yaml|yml`, `<root>/build-values.json` (an empty file or `{}` adds nothing), then `--values` (YAML; a missing file is skipped). Exit codes: `0` rendered; `1` the package has problems (the envelope has `ok:false`, no files and the diagnostics; nothing else is printed); `2` wrong arguments or an unknown `--contract` (no envelope).
 
+### Package image — `ct build`
+
+`ct build` packs a package into a reproducible OCI image for the `CtRelease` controller: one layer with the running `ct` binary (`/ct/ct`), the package and its locked dependencies (`/ct/package`, as `ct vendor` collects them), the build-time values (`/ct/build-values.json`, keys sorted, `{}` without `--set`) and `/ct/contract.json`. The entrypoint is `/ct/ct contract render`, the user is `65532:65532`, the platform is `linux/amd64`. The same package and the same `--set` give the same digest (sorted tar, mtime 0, no creation date). `ct.lock` must exist and be written by the running ct version (`lock-mismatch`, `ct-version-mismatch`). Because it copies the running binary, `ct build` refuses to run on other platforms than linux/amd64. It prints `<image>@<digest>` on stdout.
+
+```bash
+ct build --image ghcr.io/acme/app-package --tag "$GITHUB_SHA" --tag main \
+  --set image=ghcr.io/acme/app:"$GITHUB_SHA" \
+  --source "https://github.com/$GITHUB_REPOSITORY" --revision "$GITHUB_SHA" --push
+```
+
+In GitHub Actions, log in first (`--push` uses the docker config as `docker push` does):
+
+```yaml
+- uses: docker/login-action@v3
+  with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+- run: ct build --image ghcr.io/${{ github.repository }}-package --tag ${{ github.sha }} --set image=ghcr.io/${{ github.repository }}:${{ github.sha }} --push
+```
+
 ## Development mode — `ct dev`
 
 Run live development workflows directly on cluster workloads from `dev.ct` (DevSpace-inspired):
@@ -631,6 +649,16 @@ ct lock [dir] [flags]
 ct vendor [dir] [flags]
   -o, --output string         copy the package and its dependencies to this directory (default: vendor/ in place)
       --offline               never download packages: use the package cache only
+
+ct build [dir] [flags]
+      --image string          image repository, e.g. ghcr.io/acme/app-package (required)
+      --tag stringArray       image tag (repeatable, at least one)
+      --set stringArray       build-time value, key=value (as ct template --set)
+      --set-string stringArray  build-time string value, key=value
+      --push                  push the image to the registry (credentials from the docker config)
+      --output string         write the image as a tarball to this file (--push or --output is required)
+      --source string         source URL for the org.opencontainers.image.source label
+      --revision string       revision for the org.opencontainers.image.revision label
 
 ct render <release file|dir> [flags]
   -o, --output string         directory to write the rendered releases to (required)
@@ -754,6 +782,7 @@ pkg/
   cache/             URL import cache (CT_CACHE_DIR, commit-pinned entries)
   lock/              ct.lock, package content hash, lock/vendor/offline resolution
   release/           Release files read by ct render
+  pkgimage/          ct build: reproducible package image, push and tarball
   rendercontract/    render contract v1: the result envelope of ct contract render
   packages/          import parsing and dependency sync
 ```

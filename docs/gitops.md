@@ -291,6 +291,10 @@ To move a release from `ct apply` to GitOps: render it with `ct render`, compare
 
 Every other code (`unknown-field`, `invalid-value`, ...) is the same as for `ct template`; the full list is in [Diagnostics and exit codes](diagnostics.md).
 
+## Package image and `CtRelease`
+
+Instead of rendering in CI, an application repository can publish its package as an OCI image and let the `ct-controller` render it in the cluster. `ct build --image <repo> --tag <sha> --set image=<app image>:<sha> --push` builds a reproducible image (ct, the package, its vendored dependencies and the build-time values) whose entrypoint is `ct contract render`; a push to `main` builds the image, Flux bumps the tag in the `CtRelease`, and the controller renders it in a closed Job. See the `ct build` section of the [README](../README.md#package-image--ct-build); the controller guide is added with the controller.
+
 ## Not there yet
 
 These are planned in the [RFC](rfc/gitops-delivery.md#what-ct-needs) and not available today:
