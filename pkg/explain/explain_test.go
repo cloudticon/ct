@@ -41,7 +41,7 @@ func TestExplainFieldPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "spec.strategy", res.Path)
 	assert.Equal(t, "DeploymentStrategy", res.Type)
-	assert.Contains(t, res.Description, "deployment strategy")
+	assert.Contains(t, res.Description, "replace existing Deployment pods")
 	assert.Equal(t, []string{"rollingUpdate", "type"}, fieldNames(res.Fields))
 	assert.Equal(t, "string", findField(res.Fields, "type").Type)
 	assert.Contains(t, findField(res.Fields, "type").Description, "Recreate")

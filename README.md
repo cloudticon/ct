@@ -301,7 +301,7 @@ ct template shop . -f values.yaml -f values-prod.yaml --set-string image.tag=1.1
 
 `ct template` and `ct apply` validate every rendered object before printing or applying anything:
 
-- **built-in kinds** are decoded strictly into the Kubernetes API types: unknown fields, wrong types and wrong apiVersions are reported with their field path, all in one run;
+- **built-in kinds** are decoded strictly into the Kubernetes API types (those of Kubernetes 1.38, the newest supported minor; a field a newer release adds can be passed with `--validate=false` until ct is updated): unknown fields, wrong types and wrong apiVersions are reported with their field path, all in one run;
 - **removed APIs** (e.g. `extensions/v1beta1` Ingress, `batch/v1beta1` CronJob) name their replacement;
 - **admission rules** the API server enforces: valid names and labels, selector matching the template labels, containers with name and image, at most one source per volume, `volumeMounts` referencing a volume (or a StatefulSet volume claim), Jobs with `restartPolicy: OnFailure|Never`, Services with ports, Ingress paths with `pathType`, base64 `Secret.data`, TLS secrets with `tls.crt`/`tls.key`, CRD names equal to `<plural>.<group>`, and more;
 - **duplicates**: registering the same object twice is an error, not a silent last-write-wins;

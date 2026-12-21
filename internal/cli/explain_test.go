@@ -27,7 +27,7 @@ func TestExplain_TextWithoutCluster(t *testing.T) {
 	assert.Contains(t, out, "KIND:       Deployment\nVERSION:    apps/v1\n")
 	assert.Contains(t, out, "FIELD: spec.strategy <DeploymentStrategy>")
 	assert.Contains(t, out, "  rollingUpdate\t<RollingUpdateDeployment>\n")
-	assert.Contains(t, out, "  type\t<string>\n    Type of deployment.")
+	assert.Contains(t, out, "  type\t<string>\n    type of deployment.")
 }
 
 func TestExplain_RequiredMarker(t *testing.T) {
