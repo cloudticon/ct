@@ -140,14 +140,20 @@ func readyCondition(u *unstructured.Unstructured) (metav1.Condition, bool) {
 	return metav1.Condition{}, false
 }
 
-// setReady sets Ready=True when Rendered and Applied are True; otherwise
-// Ready mirrors the first of them that is not.
+// setReady sets Ready=True when Rendered and Applied are True for the
+// current generation; otherwise Ready mirrors the first of them that is not.
 func (r *Reconciler) setReady(rel *v1alpha1.CtRelease) {
 	rendered := meta.FindStatusCondition(rel.Status.Conditions, v1alpha1.ConditionRendered)
 	applied := meta.FindStatusCondition(rel.Status.Conditions, v1alpha1.ConditionApplied)
+	if applied != nil && applied.ObservedGeneration != rel.Generation {
+		applied = nil
+	}
 	switch {
 	case rendered == nil:
 		r.setCondition(rel, v1alpha1.ConditionReady, metav1.ConditionUnknown, v1alpha1.ReasonProgressing, "waiting for the first render")
+	case rendered.ObservedGeneration != rel.Generation:
+		r.setCondition(rel, v1alpha1.ConditionReady, metav1.ConditionUnknown, v1alpha1.ReasonProgressing,
+			fmt.Sprintf("waiting for the render of generation %d", rel.Generation))
 	case rendered.Status != metav1.ConditionTrue:
 		status := metav1.ConditionFalse
 		if rendered.Status == metav1.ConditionUnknown {

@@ -26,7 +26,8 @@ import (
 const (
 	// LabelRender marks render pods; the isolation NetworkPolicy selects it.
 	LabelRender = "ct.cloudticon.com/render"
-	// LabelRelease holds the name of the CtRelease a render object belongs to.
+	// LabelRelease holds the CtRelease a render object belongs to: its name,
+	// shortened with a hash when longer than 63 characters (releaseLabel).
 	LabelRelease = "ct.cloudticon.com/ctrelease"
 	// AnnotationGeneration holds the CtRelease generation a Job renders.
 	AnnotationGeneration = "ct.cloudticon.com/generation"
@@ -41,6 +42,18 @@ const (
 	jobTTLSeconds  = int32(300)
 	maxNameLength  = 63
 )
+
+// releaseLabel is the value of the ct.cloudticon.com/ctrelease label for a
+// CtRelease name: the name itself when it fits a label value (63
+// characters), otherwise its first 52 characters, "-" and 10 hex digits of
+// its sha256. Every object and selector uses it.
+func releaseLabel(name string) string {
+	if len(name) <= maxNameLength {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:52] + "-" + hex.EncodeToString(sum[:])[:10]
+}
 
 // valuesData returns spec.values as YAML with sorted keys ("{}" when unset)
 // and the hash of that YAML in the form sha256:<hex>.
@@ -74,7 +87,7 @@ func renderConfigMap(rel *v1alpha1.CtRelease, name, data string) *corev1.ConfigM
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            name,
 			Namespace:       rel.Namespace,
-			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: rel.Name},
+			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: releaseLabel(rel.Name)},
 			OwnerReferences: []metav1.OwnerReference{ownerRef(rel)},
 		},
 		Data: map[string]string{valuesKey: data},
@@ -99,7 +112,7 @@ func renderJob(rel *v1alpha1.CtRelease, image, packageRef, cmName, attempt strin
 	labels := map[string]string{
 		labelManagedBy: managedBy,
 		LabelRender:    "true",
-		LabelRelease:   rel.Name,
+		LabelRelease:   releaseLabel(rel.Name),
 	}
 	podLabels := map[string]string{}
 	for k, v := range labels {

@@ -253,7 +253,7 @@ func (r *Reconciler) reconcileRender(ctx context.Context, rel *v1alpha1.CtReleas
 // renderJobs lists the Jobs controlled by rel, sorted by name.
 func (r *Reconciler) renderJobs(ctx context.Context, rel *v1alpha1.CtRelease) ([]batchv1.Job, error) {
 	var list batchv1.JobList
-	if err := r.Client.List(ctx, &list, client.InNamespace(rel.Namespace), client.MatchingLabels{LabelRelease: rel.Name}); err != nil {
+	if err := r.Client.List(ctx, &list, client.InNamespace(rel.Namespace), client.MatchingLabels{LabelRelease: releaseLabel(rel.Name)}); err != nil {
 		return nil, err
 	}
 	var out []batchv1.Job
@@ -567,10 +567,11 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 	case gen != rel.Generation:
 		next = 1
 	case rerender:
-	case c == nil || c.Status == metav1.ConditionUnknown:
-		// The attempt was recorded but its Job is gone, or not yet visible
-		// in the cache: create the same attempt again. Its objects are
-		// reused if they exist, so a running Job is never duplicated.
+	case c == nil || c.Status == metav1.ConditionUnknown || c.ObservedGeneration != rel.Generation:
+		// The attempt was recorded but its Job is gone, not yet visible in
+		// the cache, or was never created (Rendered still describes an older
+		// generation): create the same attempt again. Its objects are reused
+		// if they exist, so a running Job is never duplicated.
 		next = max(n, 1)
 	case c.Status == metav1.ConditionFalse && transientFailure(c):
 		if wait := retryDelay(n) - r.now().Sub(c.LastTransitionTime.Time); wait > 0 {
@@ -581,6 +582,9 @@ func (r *Reconciler) startIfNeeded(ctx context.Context, rel *v1alpha1.CtRelease)
 	}
 
 	if err := r.startRender(ctx, rel, fmt.Sprintf("%d-%d", rel.Generation, next)); err != nil {
+		// Show why nothing renders; the returned error makes
+		// controller-runtime retry with backoff.
+		r.setRendered(rel, metav1.ConditionUnknown, v1alpha1.ReasonProgressing, truncate("starting the render failed: "+err.Error(), maxMessageBytes))
 		return ctrl.Result{}, err
 	}
 	r.clearRerender(rel)

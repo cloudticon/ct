@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
@@ -1350,5 +1351,162 @@ func TestFailedRestoreOnlyBlocksItsRelease(t *testing.T) {
 	}
 	if e.r.restorePending(types.NamespacedName{Namespace: "apps", Name: "meetme"}) {
 		t.Fatal("restore still pending after success")
+	}
+}
+
+// TestReconcileStartFailureAfterGenerationBump: a render start that fails
+// after the spec changed must not leave Ready=True for the new generation,
+// and the next reconcile must start the render.
+func TestReconcileStartFailureAfterGenerationBump(t *testing.T) {
+	_, valuesHash, _ := valuesData(newRelease())
+	rev := "main-abc@" + testDigest + "/values@" + valuesHash
+	ks := kustomization("meetme-ct", rev, &metav1.Condition{Status: metav1.ConditionTrue, Reason: "ReconciliationSucceeded", Message: "ok"})
+	failJobs := false
+	e := newTestEnvWith(t, &interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*batchv1.Job); ok && failJobs {
+				return errors.New("exceeded quota: jobs")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}, newRelease(), ks)
+	e.renderOK()
+	wantCond(t, e.release(), v1alpha1.ConditionReady, metav1.ConditionTrue, v1alpha1.ReasonApplied)
+
+	rel := e.release()
+	rel.Spec.Image = "ghcr.io/krs2k/meetme-ct:main-def"
+	rel.Generation = 2
+	if err := e.c.Update(e.ctx, rel); err != nil {
+		t.Fatal(err)
+	}
+	failJobs = true
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "apps", Name: "meetme"}}); err == nil ||
+		!strings.Contains(err.Error(), "exceeded quota") {
+		t.Fatalf("want the start error returned, got %v", err)
+	}
+	got := e.release()
+	if c := cond(got, v1alpha1.ConditionReady); c.Status == metav1.ConditionTrue {
+		t.Fatalf("Ready=True for generation 2 that never rendered: %+v", c)
+	}
+	wantCond(t, got, v1alpha1.ConditionRendered, metav1.ConditionUnknown, v1alpha1.ReasonProgressing)
+	if msg := cond(got, v1alpha1.ConditionRendered).Message; !strings.Contains(msg, "exceeded quota") {
+		t.Fatalf("Rendered message %q lacks the start error", msg)
+	}
+
+	// The next reconcile retries the same attempt and the Job starts.
+	failJobs = false
+	e.reconcile()
+	if job := e.onlyJob(); job.Name != "meetme-render-2-1" {
+		t.Fatalf("job %q, want meetme-render-2-1", job.Name)
+	}
+	got = e.release()
+	wantCond(t, got, v1alpha1.ConditionRendered, metav1.ConditionUnknown, v1alpha1.ReasonProgressing)
+	if c := cond(got, v1alpha1.ConditionReady); c.Status == metav1.ConditionTrue {
+		t.Fatalf("Ready=True while generation 2 renders: %+v", c)
+	}
+}
+
+// TestReconcileStaleRenderedRetried: the attempt of the current generation
+// is recorded, but Rendered still describes an older generation (the status
+// write after the start was lost): the attempt is created again.
+func TestReconcileStaleRenderedRetried(t *testing.T) {
+	rel := newRelease()
+	rel.Generation = 2
+	rel.Finalizers = []string{FinalizerArtifact}
+	rel.Annotations = map[string]string{annotationAttempt: "2-1"}
+	rel.Status.Artifact = &v1alpha1.ArtifactRef{Revision: "old", Digest: "sha256:old"}
+	rel.Status.Conditions = []metav1.Condition{{
+		Type: v1alpha1.ConditionRendered, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonRendered,
+		Message: "rendered old", ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(t0),
+	}}
+	e := newTestEnv(t, rel, kustomization("meetme-ct", "old", &metav1.Condition{Status: metav1.ConditionTrue}))
+	e.reconcile()
+	if job := e.onlyJob(); job.Name != "meetme-render-2-1" {
+		t.Fatalf("job %q, want meetme-render-2-1", job.Name)
+	}
+	if c := cond(e.release(), v1alpha1.ConditionReady); c.Status == metav1.ConditionTrue {
+		t.Fatalf("Ready=True for an unrendered generation: %+v", c)
+	}
+}
+
+func TestSetReadyNeedsCurrentGeneration(t *testing.T) {
+	r := &Reconciler{Now: func() time.Time { return t0 }}
+	rel := newRelease()
+	rel.Generation = 2
+	rel.Status.Artifact = &v1alpha1.ArtifactRef{Revision: "rev"}
+	rel.Status.Conditions = []metav1.Condition{
+		{Type: v1alpha1.ConditionRendered, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonRendered, ObservedGeneration: 1},
+		{Type: v1alpha1.ConditionApplied, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplied, ObservedGeneration: 2},
+	}
+	r.setReady(rel)
+	if c := cond(rel, v1alpha1.ConditionReady); c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonProgressing {
+		t.Fatalf("Ready = %+v, want Unknown/Progressing", c)
+	}
+	rel.Status.Conditions[0].ObservedGeneration = 2
+	rel.Status.Conditions[1].ObservedGeneration = 1
+	r.setReady(rel)
+	if c := cond(rel, v1alpha1.ConditionReady); c.Status == metav1.ConditionTrue {
+		t.Fatalf("Ready = %+v with Applied of an older generation", c)
+	}
+	rel.Status.Conditions[1].ObservedGeneration = 2
+	r.setReady(rel)
+	if c := cond(rel, v1alpha1.ConditionReady); c.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready = %+v, want True", c)
+	}
+}
+
+func TestReleaseLabel(t *testing.T) {
+	long := strings.Repeat("a", 60) + "-" + strings.Repeat("b", 20)
+	tests := []struct{ name, want string }{
+		{"meetme", "meetme"},
+		{strings.Repeat("x", 63), strings.Repeat("x", 63)},
+	}
+	for _, tt := range tests {
+		if got := releaseLabel(tt.name); got != tt.want {
+			t.Errorf("releaseLabel(%q) = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	got := releaseLabel(long)
+	if len(got) != 63 || !strings.HasPrefix(got, long[:52]+"-") {
+		t.Fatalf("releaseLabel(long) = %q", got)
+	}
+	if errs := validation.IsValidLabelValue(got); len(errs) > 0 {
+		t.Fatalf("invalid label value %q: %v", got, errs)
+	}
+	if releaseLabel(long+"c") == got {
+		t.Fatal("different long names share a label")
+	}
+}
+
+func TestReconcileLongName(t *testing.T) {
+	rel := newRelease()
+	rel.Name = strings.Repeat("a", 70)
+	e := newTestEnv(t, rel)
+	key := types.NamespacedName{Namespace: "apps", Name: rel.Name}
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	job := e.onlyJob()
+	for _, labels := range []map[string]string{job.Labels, job.Spec.Template.Labels} {
+		if v := labels[LabelRelease]; v != releaseLabel(rel.Name) || len(validation.IsValidLabelValue(v)) > 0 {
+			t.Fatalf("label %q", v)
+		}
+	}
+	cm, ok := e.configMap(jobValuesConfigMap(job))
+	if !ok || cm.Labels[LabelRelease] != releaseLabel(rel.Name) {
+		t.Fatalf("values ConfigMap %+v", cm)
+	}
+	e.finishJob(job, jobLogs(t, okPayload()), testDigest)
+	if _, err := e.r.Reconcile(e.ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	got := &v1alpha1.CtRelease{}
+	if err := e.c.Get(e.ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	wantCond(t, got, v1alpha1.ConditionRendered, metav1.ConditionTrue, v1alpha1.ReasonRendered)
+	lg, ok := e.configMap(lastGoodName(rel.Name))
+	if !ok || lg.Labels[LabelRelease] != releaseLabel(rel.Name) {
+		t.Fatalf("last-good %+v", lg)
 	}
 }

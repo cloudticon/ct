@@ -72,7 +72,7 @@ func (r *Reconciler) saveLastGood(ctx context.Context, rel *v1alpha1.CtRelease, 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            lastGoodName(rel.Name),
 			Namespace:       rel.Namespace,
-			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: rel.Name},
+			Labels:          map[string]string{labelManagedBy: managedBy, LabelRelease: releaseLabel(rel.Name)},
 			OwnerReferences: []metav1.OwnerReference{ownerRef(rel)},
 		},
 		Data: map[string]string{valuesKey: values, lastGoodImageKey: image, lastGoodRefKey: ref},
