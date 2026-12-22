@@ -720,6 +720,7 @@ ct list [flags]
   -o, --output string         table, json or yaml (default table)
 
 ct dev [flags]
+      --confine-sync          sync only files inside the project directory, also through links
       --env-file string       .env file to load ("" to skip) (default ".env")
       --context string        kubeconfig context (required when stdin is not a terminal)
       --name string           release name for labels/inventory (default "dev")

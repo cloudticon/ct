@@ -20,6 +20,7 @@ type devOpts struct {
 	releaseName     string
 	delete          bool
 	createNamespace bool
+	confineSync     bool
 }
 
 var runDevMode = dev.Run
@@ -41,6 +42,7 @@ func newDevCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.context, "context", "", "kubeconfig context (required when stdin is not a terminal)")
 	cmd.Flags().StringVar(&opts.releaseName, "name", "dev", "release name for inventory and labels")
 	cmd.Flags().BoolVar(&opts.delete, "delete", false, "delete resources from previous dev session")
+	cmd.Flags().BoolVar(&opts.confineSync, "confine-sync", false, "sync only files that are inside the project directory, also through links")
 	cmd.Flags().BoolVar(&opts.createNamespace, "create-namespace", true, "create namespace if it does not exist")
 
 	return cmd
@@ -70,6 +72,7 @@ func runDev(cmd *cobra.Command, opts devOpts) error {
 		ReleaseName:     opts.releaseName,
 		Delete:          opts.delete,
 		CreateNamespace: opts.createNamespace,
+		ConfineSync:     opts.confineSync,
 		Stdin:           cmd.InOrStdin(),
 		Stdout:          cmd.OutOrStdout(),
 		Stderr:          cmd.ErrOrStderr(),

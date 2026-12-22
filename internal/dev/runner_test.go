@@ -1312,3 +1312,23 @@ func TestRunDevSession_TerminalUsesTheWatchedPod(t *testing.T) {
 	require.Equal(t, []string{"web-old"}, dc.watchedPods)
 	assert.Equal(t, []string{"web-old"}, dc.terminalPods, "the terminal must run in the pod the health watcher watches")
 }
+
+func TestResolveSyncSources_Confine(t *testing.T) {
+	outside := t.TempDir()
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "src"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+	targets := func(from string) []Target { return []Target{{Name: "web", Sync: []SyncRule{{From: from, To: "/app"}}}} }
+
+	for _, from := range []string{outside, "link", "..", "src/../.."} {
+		err := resolveSyncSources(dir, targets(from), true)
+		require.Error(t, err, from)
+		assert.Contains(t, err.Error(), "outside the project directory")
+		require.NoError(t, resolveSyncSources(dir, targets(from), false), from)
+	}
+	for _, from := range []string{".", "src"} {
+		inside := targets(from)
+		require.NoError(t, resolveSyncSources(dir, inside, true), from)
+		assert.True(t, inside[0].Sync[0].Confine)
+	}
+}

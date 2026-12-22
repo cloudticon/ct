@@ -56,9 +56,12 @@ type RunOpts struct {
 	ReleaseName     string
 	Delete          bool
 	CreateNamespace bool
-	Stdin           io.Reader
-	Stdout          io.Writer
-	Stderr          io.Writer
+	// ConfineSync refuses sync sources and files that resolve outside Dir.
+	// For running a dev.ct that is less trusted than the machine it runs on.
+	ConfineSync bool
+	Stdin       io.Reader
+	Stdout      io.Writer
+	Stderr      io.Writer
 }
 
 // newClusterFn is the single seam for constructing a k8s.Cluster from CLI
@@ -256,6 +259,7 @@ func runDevSession(ctx context.Context, cluster k8s.Cluster, namespace string, t
 					Exclude:   append([]string(nil), rule.Exclude...),
 					Polling:   rule.Polling,
 					Container: target.Container,
+					Confine:   rule.Confine,
 				})
 				return syncer.RunWithReady(gctx, func(err error) {
 					// Record a failure before releasing the waiter so it can
@@ -470,7 +474,7 @@ func Run(ctx context.Context, opts RunOpts) error {
 	if err != nil {
 		return err
 	}
-	if err := resolveSyncSources(normalizedOpts.Dir, targets); err != nil {
+	if err := resolveSyncSources(normalizedOpts.Dir, targets, normalizedOpts.ConfineSync); err != nil {
 		return err
 	}
 
@@ -790,7 +794,7 @@ func parseSyncRules(targetName string, rawSync []map[string]interface{}) ([]Sync
 // resolveSyncSources makes relative sync sources relative to the project
 // directory (not the process working directory) and checks that they are
 // directories, before anything is applied to the cluster.
-func resolveSyncSources(dir string, targets []Target) error {
+func resolveSyncSources(dir string, targets []Target, confine bool) error {
 	for i := range targets {
 		for j := range targets[i].Sync {
 			rule := &targets[i].Sync[j]
@@ -806,10 +810,33 @@ func resolveSyncSources(dir string, targets []Target) error {
 				return fmt.Errorf("target %q: sync[%d].from %q is not a directory; sync copies a directory (use exclude to leave files out)",
 					targets[i].Name, j, rule.From)
 			}
+			if confine {
+				if from, err = resolveInside(dir, from); err != nil {
+					return fmt.Errorf("target %q: sync[%d].from %q: %w", targets[i].Name, j, rule.From, err)
+				}
+				rule.Confine = true
+			}
 			rule.From = from
 		}
 	}
 	return nil
+}
+
+// resolveInside follows the links in path and refuses a result outside dir.
+func resolveInside(dir, path string) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("outside the project directory (--confine-sync)")
+	}
+	return real, nil
 }
 
 func parsePortRules(targetName string, rawPorts []interface{}) ([]PortRule, error) {

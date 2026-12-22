@@ -93,6 +93,7 @@ type Cluster interface {
 	WatchPod(ctx context.Context, ns, pod string) error
 	Exec(ctx context.Context, ns string, sel Selector, opts ExecOpts) error
 	ExecPod(ctx context.Context, ns, pod string, opts ExecOpts) error
+	ContainerID(ctx context.Context, ns, pod, container string) (string, error)
 	PortForward(ctx context.Context, ns string, sel Selector, ports []PortRule) error
 	StreamLogs(ctx context.Context, ns, target string, sel Selector, w io.Writer) error
 }
@@ -102,4 +103,8 @@ type Cluster interface {
 type PodExecutor interface {
 	WaitPod(ctx context.Context, ns string, sel Selector) (string, error)
 	ExecPod(ctx context.Context, ns, pod string, opts ExecOpts) error
+	// ContainerID identifies the running instance of a container (empty name =
+	// the pod's first one). It changes when the container restarts inside the
+	// same pod, and is empty while the container does not run.
+	ContainerID(ctx context.Context, ns, pod, container string) (string, error)
 }

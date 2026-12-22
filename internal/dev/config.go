@@ -37,6 +37,7 @@ type SyncRule struct {
 	To      string
 	Exclude []string
 	Polling bool
+	Confine bool // set by the runner (--confine-sync), not from dev.ct
 }
 
 type PortRule struct {

@@ -363,6 +363,11 @@ func (f *Fake) ExecPod(ctx context.Context, ns, pod string, opts k8s.ExecOpts) e
 	return f.execPod(ctx, f.resolveNS(ns), pod, nil, opts)
 }
 
+// ContainerID returns "<pod>/<container>": containers of the fake never restart.
+func (f *Fake) ContainerID(_ context.Context, _, pod, container string) (string, error) {
+	return pod + "/" + container, nil
+}
+
 func (f *Fake) execPod(ctx context.Context, ns, pod string, sel k8s.Selector, opts k8s.ExecOpts) error {
 	atomic.AddInt32(&f.activeOps, 1)
 	defer atomic.AddInt32(&f.activeOps, -1)
