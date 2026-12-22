@@ -31,7 +31,7 @@ func TestWriteTar_SkipsFIFOs(t *testing.T) {
 	done := make(chan error, 1)
 	var buf bytes.Buffer
 	go func() {
-		_, err := writeTarFromFiles(&buf, root, files)
+		_, err := writeTarFromFiles(&buf, root, files, false)
 		done <- err
 	}()
 	select {
@@ -55,7 +55,7 @@ func TestWriteTar_SkipsSockets(t *testing.T) {
 	t.Cleanup(func() { _ = l.Close() })
 
 	var buf bytes.Buffer
-	_, err = writeTarFromRelativePaths(&buf, root, []string{"a.txt", "s.sock"})
+	_, err = writeTarFromRelativePaths(&buf, root, []string{"a.txt", "s.sock"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a.txt"}, tarNames(t, buf.Bytes()))
 }
@@ -73,7 +73,7 @@ func TestWriteTar_FileChangingSizeAfterStat(t *testing.T) {
 	require.NoError(t, os.Symlink("/proc/self/status", filepath.Join(root, "growing.log")))
 
 	var buf bytes.Buffer
-	_, err := writeTarFromFiles(&buf, root, []string{"growing.log"})
+	_, err := writeTarFromFiles(&buf, root, []string{"growing.log"}, false)
 	require.NoError(t, err)
 
 	tr := tar.NewReader(bytes.NewReader(buf.Bytes()))
@@ -102,7 +102,7 @@ func TestWriteTar_SkipsUnreadableFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "secret.key"), []byte("k"), 0o000))
 
 	var buf bytes.Buffer
-	files, _, err := writeTar(&buf, root, []string{"loop", "secret.key", "a.txt"})
+	files, _, err := writeTar(&buf, root, []string{"loop", "secret.key", "a.txt"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, 1, files)
 	assert.Equal(t, []string{"a.txt"}, tarNames(t, buf.Bytes()))
@@ -116,7 +116,7 @@ func TestWriteTar_PreservesModeAndLongNames(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "żółw.txt"), []byte("utf8"), 0o640))
 
 	var buf bytes.Buffer
-	_, err := writeTarFromFiles(&buf, root, []string{filepath.ToSlash(long), "żółw.txt"})
+	_, err := writeTarFromFiles(&buf, root, []string{filepath.ToSlash(long), "żółw.txt"}, false)
 	require.NoError(t, err)
 
 	tr := tar.NewReader(bytes.NewReader(buf.Bytes()))
@@ -131,4 +131,29 @@ func TestWriteTar_PreservesModeAndLongNames(t *testing.T) {
 	}
 	assert.Equal(t, int64(0o755), modes[filepath.ToSlash(long)], "long names survive and executables stay executable")
 	assert.Equal(t, int64(0o640), modes["żółw.txt"])
+}
+
+func TestWriteTar_ConfineRefusesLinksOutOfTheRoot(t *testing.T) {
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "token"), []byte("secret"), 0o644))
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("A"), 0o644))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "token"), filepath.Join(root, "absolute")))
+	rel, err := filepath.Rel(root, filepath.Join(outside, "token"))
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(rel, filepath.Join(root, "relative")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "dir")))
+	require.NoError(t, os.Symlink("a.txt", filepath.Join(root, "inside")))
+
+	paths := []string{"a.txt", "absolute", "relative", "dir/token", "inside"}
+	var buf bytes.Buffer
+	files, _, err := writeTar(&buf, root, paths, true)
+	require.NoError(t, err)
+	assert.Equal(t, 2, files)
+	assert.Equal(t, []string{"a.txt", "inside"}, tarEntryNames(t, &buf))
+
+	buf.Reset()
+	files, _, err = writeTar(&buf, root, paths, false)
+	require.NoError(t, err)
+	assert.Equal(t, 5, files, "without confine links are followed as before")
 }

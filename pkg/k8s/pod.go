@@ -332,3 +332,20 @@ func defaultRetrySleep(ctx context.Context) error {
 		return nil
 	}
 }
+
+// containerID returns the runtime ID of a running container of the pod.
+func containerID(ctx context.Context, c *client, podName, container string) (string, error) {
+	pod, err := c.CoreV1.Pods(c.Namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("getting pod %q: %w", podName, err)
+	}
+	if container == "" && len(pod.Spec.Containers) > 0 {
+		container = pod.Spec.Containers[0].Name
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == container && cs.State.Running != nil {
+			return cs.ContainerID, nil
+		}
+	}
+	return "", nil
+}

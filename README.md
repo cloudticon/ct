@@ -720,6 +720,7 @@ ct list [flags]
   -o, --output string         table, json or yaml (default table)
 
 ct dev [flags]
+      --confine-sync          sync only files inside the project directory, also through links
       --env-file string       .env file to load ("" to skip) (default ".env")
       --context string        kubeconfig context (required when stdin is not a terminal)
       --name string           release name for labels/inventory (default "dev")
@@ -791,12 +792,15 @@ Errors from `Bundle`, `Render` and `validate.Resources` are `diag.List` values: 
 ```
 cmd/ct/              CLI entry point
 cmd/ct-controller/   in-cluster controller for CtRelease (docs/ct-controller.md)
+cmd/ct-devbox/       MCP server that switches ct dev environments on and off (docs/ct-devbox.md)
 api/v1alpha1/        CtRelease API types
 deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
+deploy/devbox/       scripts of the box of ct-devbox (Dockerfile.devbox)
 internal/
   controller/        CtRelease reconciler, artifact store and HTTP server
   cli/               commands
   dev/               ct dev runner
+  devbox/            ct-devbox: state, worker, status, tools, Access login
   mapper/            ct content-mapper (TypeScript 7 content mapper for editors)
   output/            YAML/JSON serializer
   scaffold/          ct init

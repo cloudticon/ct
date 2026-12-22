@@ -27,10 +27,12 @@ type SyncRule struct {
 	// Container is the pod container the files are synced into. Empty means
 	// the API server default, which only works for single-container pods.
 	Container string
+	// Confine refuses files that resolve outside From (links out of it).
+	Confine bool
 }
 
 // podCheckInterval is how often a running syncer checks whether its pod
-// was replaced.
+// was replaced or its container restarted.
 var podCheckInterval = 3 * time.Second
 
 // Syncer performs initial and incremental sync.
@@ -40,6 +42,8 @@ type Syncer struct {
 	selector  map[string]string
 	rule      SyncRule
 	podName   string
+	// container is the instance the files were last fully synced into.
+	container string
 }
 
 // NewSyncer creates a Syncer instance bound to the given pod-executor port
@@ -113,7 +117,7 @@ func (s *Syncer) run(ctx context.Context, signalReady func()) error {
 	}
 	s.podName = pod
 
-	if err := s.initialSync(ctx); err != nil {
+	if err := s.fullSync(ctx); err != nil {
 		return fmt.Errorf("initial sync failed: %w", err)
 	}
 
@@ -142,7 +146,9 @@ func (s *Syncer) run(ctx context.Context, signalReady func()) error {
 			if err := s.incrementalSync(ctx, batch); err != nil && ctx.Err() == nil {
 				log.Printf("%s incremental sync error: %v", color.YellowString("[sync]"), err)
 				// The usual cause is that the pod is gone; move on to its
-				// replacement (the full sync covers this batch as well).
+				// replacement (the full sync covers this batch as well). Also
+				// when the pod is still the same: the batch is not in it.
+				s.podName = ""
 				s.followPod(ctx, 0)
 			}
 		case <-podCheck.C:
@@ -154,10 +160,26 @@ func (s *Syncer) run(ctx context.Context, signalReady func()) error {
 	}
 }
 
+// fullSync runs the initial sync and remembers the container it went into.
+// The ID is read first: a restart during the upload then shows up as a change
+// on the next check instead of being missed.
+func (s *Syncer) fullSync(ctx context.Context) error {
+	id, err := s.exec.ContainerID(ctx, s.namespace, s.podName, s.rule.Container)
+	if err != nil {
+		return err
+	}
+	if err := s.initialSync(ctx); err != nil {
+		return err
+	}
+	s.container = id
+	return nil
+}
+
 // followPod re-resolves the target pod and, when it has been replaced (a
 // rollout, an eviction, or the rollout triggered by ct dev's own workload
-// patch while the old pod was still running), runs a full sync into the new
-// pod: it starts from the image and has none of the synced files. A positive
+// patch while the old pod was still running) or its container restarted, runs
+// a full sync: the new container starts from the image and has none of the
+// synced files. A positive
 // maxWait bounds how long to wait for a healthy pod.
 func (s *Syncer) followPod(ctx context.Context, maxWait time.Duration) {
 	waitCtx := ctx
@@ -167,19 +189,29 @@ func (s *Syncer) followPod(ctx context.Context, maxWait time.Duration) {
 		defer cancel()
 	}
 	pod, err := s.exec.WaitPod(waitCtx, s.namespace, s.selector)
-	if err != nil || pod == s.podName {
+	if err != nil {
 		return
+	}
+	if pod == s.podName {
+		id, err := s.exec.ContainerID(waitCtx, s.namespace, pod, s.rule.Container)
+		if err != nil || id == "" || id == s.container {
+			return
+		}
 	}
 	previous := s.podName
 	s.podName = pod
-	if err := s.initialSync(ctx); err != nil {
+	if err := s.fullSync(ctx); err != nil {
 		if ctx.Err() == nil {
-			log.Printf("%s re-sync into new pod %s failed, will retry: %v", color.YellowString("[sync]"), pod, err)
+			log.Printf("%s re-sync into pod %s failed, will retry: %v", color.YellowString("[sync]"), pod, err)
 		}
 		s.podName = "" // retry on the next check
 		return
 	}
-	if previous != "" {
+	switch previous {
+	case "":
+	case pod:
+		log.Printf("%s container of pod %s restarted, re-synced %s", color.CyanString("[sync]"), pod, s.rule.From)
+	default:
 		log.Printf("%s pod %s replaced by %s, re-synced %s", color.CyanString("[sync]"), previous, pod, s.rule.From)
 	}
 }
@@ -274,7 +306,7 @@ func (s *Syncer) initialSync(ctx context.Context) error {
 	}
 
 	buf := bytes.NewBuffer(nil)
-	if _, err := writeTarFromFiles(buf, s.rule.From, files); err != nil {
+	if _, err := writeTarFromFiles(buf, s.rule.From, files, s.rule.Confine); err != nil {
 		return err
 	}
 
@@ -304,7 +336,7 @@ func (s *Syncer) incrementalSync(ctx context.Context, changes []FileChange) erro
 	syncedCount := 0
 	if len(changed) > 0 {
 		tarBuf := bytes.NewBuffer(nil)
-		written, err := writeTarFromRelativePaths(tarBuf, s.rule.From, changed)
+		written, err := writeTarFromRelativePaths(tarBuf, s.rule.From, changed, s.rule.Confine)
 		if err != nil {
 			return err
 		}
@@ -394,13 +426,13 @@ func collectFiles(root string, exclude []string) ([]string, error) {
 	return files, err
 }
 
-func writeTarFromFiles(w io.Writer, root string, relPaths []string) (int64, error) {
-	_, size, err := writeTar(w, root, relPaths)
+func writeTarFromFiles(w io.Writer, root string, relPaths []string, confine bool) (int64, error) {
+	_, size, err := writeTar(w, root, relPaths, confine)
 	return size, err
 }
 
-func writeTarFromRelativePaths(w io.Writer, root string, relPaths []string) (int, error) {
-	files, _, err := writeTar(w, root, relPaths)
+func writeTarFromRelativePaths(w io.Writer, root string, relPaths []string, confine bool) (int, error) {
+	files, _, err := writeTar(w, root, relPaths, confine)
 	return files, err
 }
 
@@ -412,11 +444,22 @@ func writeTarFromRelativePaths(w io.Writer, root string, relPaths []string) (int
 // file that changes while being archived yields a consistent entry instead
 // of a corrupt archive ("archive/tar: write too long"). Files that cannot be
 // read (symlink loops, other users' 0600 files) are skipped with a warning
-// rather than failing the whole sync.
-func writeTar(w io.Writer, root string, relPaths []string) (int, int64, error) {
+// rather than failing the whole sync. With confine set, so are links that lead
+// out of root (os.Root resolves every path component, also absolute links).
+func writeTar(w io.Writer, root string, relPaths []string, confine bool) (int, int64, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return 0, 0, err
+	}
+	stat, readFile := os.Stat, os.ReadFile
+	name := func(rel string) string { return filepath.Join(absRoot, filepath.FromSlash(rel)) }
+	if confine {
+		dir, err := os.OpenRoot(absRoot)
+		if err != nil {
+			return 0, 0, err
+		}
+		defer dir.Close()
+		stat, readFile, name = dir.Stat, dir.ReadFile, filepath.FromSlash
 	}
 
 	tw := tar.NewWriter(w)
@@ -425,8 +468,7 @@ func writeTar(w io.Writer, root string, relPaths []string) (int, int64, error) {
 	var skipped []string
 	for _, rel := range relPaths {
 		rel = filepath.ToSlash(rel)
-		srcPath := filepath.Join(absRoot, filepath.FromSlash(rel))
-		info, err := os.Stat(srcPath)
+		info, err := stat(name(rel))
 		if err != nil {
 			if !os.IsNotExist(err) {
 				skipped = append(skipped, err.Error())
@@ -436,7 +478,7 @@ func writeTar(w io.Writer, root string, relPaths []string) (int, int64, error) {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(srcPath)
+		data, err := readFile(name(rel))
 		if err != nil {
 			if !os.IsNotExist(err) {
 				skipped = append(skipped, err.Error())

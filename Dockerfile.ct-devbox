@@ -1,0 +1,8 @@
+# The MCP server of ct-devbox. The release workflow builds ./ct-devbox (static, linux/amd64) first.
+FROM gcr.io/distroless/static-debian12:nonroot
+LABEL org.opencontainers.image.source="https://github.com/cloudticon/ct" \
+      org.opencontainers.image.description="MCP server that switches ct dev environments on and off" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY ct-devbox /ct-devbox
+USER 65532:65532
+ENTRYPOINT ["/ct-devbox"]

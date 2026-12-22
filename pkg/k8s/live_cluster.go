@@ -170,6 +170,10 @@ func (lc *liveCluster) ExecPod(ctx context.Context, ns, pod string, opts ExecOpt
 	return lc.execPodOn(ctx, lc.scopedClient(ns), pod, opts)
 }
 
+func (lc *liveCluster) ContainerID(ctx context.Context, ns, pod, container string) (string, error) {
+	return containerID(ctx, lc.scopedClient(ns), pod, container)
+}
+
 // execPodOn applies TTY raw-mode handling when needed and forwards to execStream.
 // In PR4 the raw-mode plumbing moves to internal/tty; the live adapter will then
 // only translate ExecOpts -> execStreamOpts and call execStream directly.

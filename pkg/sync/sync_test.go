@@ -45,6 +45,10 @@ func (f *fakePodExecutor) ExecPod(ctx context.Context, ns, pod string, opts k8s.
 	return nil
 }
 
+func (f *fakePodExecutor) ContainerID(context.Context, string, string, string) (string, error) {
+	return "c-1", nil
+}
+
 func TestCollectFiles_RespectsExclude(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "node_modules", "pkg"), 0o755))
@@ -66,7 +70,7 @@ func TestWriteTarFromFiles_WritesExpectedEntries(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "src", "b.txt"), []byte("BB"), 0o644))
 
 	var buf bytes.Buffer
-	size, err := writeTarFromFiles(&buf, root, []string{"src/a.txt", "src/b.txt"})
+	size, err := writeTarFromFiles(&buf, root, []string{"src/a.txt", "src/b.txt"}, false)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), size)
 
@@ -393,6 +397,14 @@ type podSwitchingExecutor struct {
 	current  string
 	tarsTo   []string
 	failPods map[string]bool
+	restarts int
+	failTars int // fail this many tar runs, whatever the pod
+}
+
+func (p *podSwitchingExecutor) ContainerID(_ context.Context, _, pod, _ string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprintf("%s-%d", pod, p.restarts), nil
 }
 
 func (p *podSwitchingExecutor) WaitPod(ctx context.Context, _ string, _ k8s.Selector) (string, error) {
@@ -408,6 +420,10 @@ func (p *podSwitchingExecutor) ExecPod(_ context.Context, _, pod string, opts k8
 		return fmt.Errorf("pods %q not found", pod)
 	}
 	if opts.Command[0] == "tar" {
+		if p.failTars > 0 {
+			p.failTars--
+			return errors.New("connection lost")
+		}
 		p.tarsTo = append(p.tarsTo, pod)
 	}
 	return nil
@@ -490,6 +506,36 @@ func TestSyncerRun_FailedIncrementalSyncMovesToNewPod(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+// An incremental sync can also fail while the pod stays (a lost connection):
+// its files must not be forgotten.
+func TestSyncerRun_FailedIncrementalSyncRepeatsInTheSamePod(t *testing.T) {
+	setPodCheckInterval(t, 20*time.Millisecond)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o644))
+
+	exec := &podSwitchingExecutor{current: "pod-1"}
+	s := NewSyncer(exec, "demo", map[string]string{"app": "x"}, SyncRule{From: root, To: "/app", Polling: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	tars := func() int {
+		exec.mu.Lock()
+		defer exec.mu.Unlock()
+		return len(exec.tarsTo)
+	}
+	require.Eventually(t, func() bool { return tars() == 1 }, 2*time.Second, 10*time.Millisecond)
+
+	exec.mu.Lock()
+	exec.failTars = 1
+	exec.mu.Unlock()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "b.txt"), []byte("y"), 0o644))
+	require.Eventually(t, func() bool { return tars() == 2 }, 3*time.Second, 10*time.Millisecond, "the lost batch was not repeated")
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
 // With an empty source directory the initial sync returned before creating
 // the target directory, so the first incremental `tar -C /app` failed when
 // the image has no /app.
@@ -559,6 +605,40 @@ func TestSyncerRun_PeriodicPodCheckDoesNotBlockSync(t *testing.T) {
 		}
 		return false
 	}, 3*time.Second, 10*time.Millisecond, "sync stalled behind the pod check")
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// A container that restarts inside its pod starts from the image again: the
+// pod name stays the same, but the files are gone.
+func TestSyncerRun_ResyncsWhenContainerRestarts(t *testing.T) {
+	setPodCheckInterval(t, 20*time.Millisecond)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o644))
+
+	exec := &podSwitchingExecutor{current: "pod-1"}
+	tars := func() int {
+		exec.mu.Lock()
+		defer exec.mu.Unlock()
+		return len(exec.tarsTo)
+	}
+	s := NewSyncer(exec, "demo", map[string]string{"app": "x"}, SyncRule{From: root, To: "/app", Polling: true})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+
+	require.Eventually(t, func() bool { return tars() == 1 }, 2*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	require.Equal(t, 1, tars(), "the same container must not be synced again")
+
+	exec.mu.Lock()
+	exec.restarts++
+	exec.mu.Unlock()
+	require.Eventually(t, func() bool { return tars() == 2 }, 2*time.Second, 10*time.Millisecond,
+		"the restarted container never received the synced files")
 
 	cancel()
 	require.NoError(t, <-done)

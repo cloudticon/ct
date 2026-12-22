@@ -9,6 +9,7 @@ The [README](../README.md) is the reference: install, writing `main.ct`, values,
 | [`ct apply` and `ct delete`: ownership, prune and locking](apply.md) | you apply to a cluster and meet `not-owned`, `field-conflict`, `empty-render` or `release-locked` |
 | [ct with GitOps (Flux and Argo CD)](gitops.md) | you deliver through a GitOps repository |
 | [`ct-controller`: render package images in the cluster](ct-controller.md) | you deliver a package image through a `CtRelease` and Flux |
+| [`ct-devbox`: development environments over MCP](ct-devbox.md) | you want an agent to run a branch from its sources on a cluster, live after every push |
 | [Diagnostics and exit codes](diagnostics.md) | you script ct or build a tool on its errors |
 | [Upgrading to the GitOps release](upgrading.md) | you upgrade an existing project or cluster |
 

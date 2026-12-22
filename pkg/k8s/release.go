@@ -98,6 +98,20 @@ func (c *client) applyRelease(ctx context.Context, namespace, releaseName string
 
 	uids := map[string]string{}
 	if err := c.applyCollect(ctx, resources, releaseName, opts, uids); err != nil {
+		if apierrors.IsForbidden(err) && len(inv.Refs) > len(oldRefs) {
+			// A refused object does not exist. Tracking it would fail every
+			// later prune: whoever may not create a kind often may not read it.
+			applied := oldRefs
+			for _, ref := range inv.Refs[len(oldRefs):] {
+				if uids[resourceRefKey(ref, defaultNs)] != "" {
+					applied = append(applied, ref)
+				}
+			}
+			inv.Refs = applied
+			if saveErr := saveInventoryState(ctx, c, namespace, releaseName, inv); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("saving inventory: %w", saveErr))
+			}
+		}
 		return fmt.Errorf("applying resources: %w", err)
 	}
 	for i := range newRefs {

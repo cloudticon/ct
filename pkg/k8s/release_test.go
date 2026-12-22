@@ -291,6 +291,39 @@ func TestApplyRelease_FailedApplyKeepsNewObjectsTracked(t *testing.T) {
 	}, refs, "the Service was created before the failure and must stay prunable")
 }
 
+// An object the API server refused does not exist: the inventory must not
+// name it, or every later prune fails on a kind the user may not even read.
+func TestApplyRelease_RefusedObjectIsNotTracked(t *testing.T) {
+	c, dynClient := newReleaseTestClient(t)
+	c.Namespace = "test-ns"
+	seedInventory(t, c, "test-ns", "my-release", []ResourceRef{
+		{APIVersion: "v1", Kind: "ConfigMap", Name: "cfg", Namespace: "test-ns"},
+	})
+	dynClient.PrependReactor("patch", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+		obj := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "v1", "kind": "Service"}}
+		obj.SetName("web")
+		obj.SetUID("uid-web")
+		return true, obj, nil
+	})
+	dynClient.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web", errors.New("no"))
+	})
+	resources := []Resource{
+		{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]interface{}{"name": "web", "namespace": "test-ns"}},
+		{"apiVersion": "v1", "kind": "Service", "metadata": map[string]interface{}{"name": "web", "namespace": "test-ns"}},
+	}
+	err := c.applyRelease(context.Background(), "test-ns", "my-release", resources, ApplyOpts{})
+	require.Error(t, err)
+	assert.True(t, apierrors.IsForbidden(err))
+
+	refs, err := loadInventory(context.Background(), c, "test-ns", "my-release")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []ResourceRef{
+		{APIVersion: "v1", Kind: "ConfigMap", Name: "cfg", Namespace: "test-ns"},
+		{APIVersion: "v1", Kind: "Service", Name: "web", Namespace: "test-ns"},
+	}, refs)
+}
+
 func TestApplyRelease_PrunesObjectsFromAFailedRun(t *testing.T) {
 	c, dynClient := newReleaseTestClient(t)
 	c.Namespace = "test-ns"
