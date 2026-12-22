@@ -31,11 +31,14 @@ The script refuses to run unless `KUBECONFIG` is one file in a temporary directo
 ```
 cmd/ct/              CLI entry point
 cmd/ct-controller/   in-cluster controller binary (CtRelease)
+cmd/ct-devbox/       MCP server that switches `ct dev` environments on and off
 api/v1alpha1/        CtRelease API types
 deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
+deploy/devbox/       scripts of the box of ct-devbox (Dockerfile.devbox)
 internal/controller/ CtRelease reconciler, artifact store, output policy
 internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render, gen, build, contract
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)
+internal/devbox/     ct-devbox: state, worker, status, tools, Access login
 internal/mapper/     ct content-mapper (TypeScript 7 content mapper for editors)
 internal/output/     YAML/JSON serializer
 internal/scaffold/   `ct init` (main.ct, values.json, AGENTS.md, CLAUDE.md templates)

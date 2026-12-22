@@ -28,8 +28,11 @@ import (
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	utilexec "k8s.io/client-go/util/exec"
@@ -73,7 +76,7 @@ func newWorld(t *testing.T) *world {
 		replicas: map[string]int32{"postgres": 1, "photos": 1, "devbox": 1}, files: map[string]string{}, execErr: map[string]error{}}
 	w.kube = fake.NewSimpleClientset(
 		deployment("web-dev", "postgres"), deployment("web-dev", "photos"), deployment("web-box", "devbox"),
-		pod("web-dev", "postgres", "postgres"), pod("web-dev", "photos", "photos"), pod("web-box", "devbox", "devbox"))
+		pod("web-dev", "postgres", "postgres"), pod("web-dev", "photos", "photos"), boxPod())
 	w.kube.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		if a.GetSubresource() != "scale" {
 			return false, nil, nil
@@ -91,7 +94,11 @@ func newWorld(t *testing.T) *world {
 		if sc.Spec.Replicas == 0 {
 			_ = w.kube.Tracker().Delete(gvr, a.GetNamespace(), sc.Name)
 		} else {
-			_ = w.kube.Tracker().Add(pod(a.GetNamespace(), sc.Name, sc.Name))
+			p := pod(a.GetNamespace(), sc.Name, sc.Name)
+			if sc.Name == "devbox" {
+				p = boxPod()
+			}
+			_ = w.kube.Tracker().Add(p)
 		}
 		return true, sc, nil
 	})
@@ -138,6 +145,14 @@ func pod(ns, app, container string) *corev1.Pod {
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
 			Name: container, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}},
 	}
+}
+
+func boxPod() *corev1.Pod {
+	p := pod("web-box", "devbox", "devbox")
+	git := p.Status.ContainerStatuses[0]
+	git.Name = gitContainer
+	p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, git)
+	return p
 }
 
 func (w *world) add(t *testing.T, objs ...runtime.Object) {
@@ -328,6 +343,7 @@ func TestRestartAndClear(t *testing.T) {
 	}
 	require.NoError(t, w.Restart(ctx, "app", false))
 	assert.True(t, exists("web-dev", "web"), "restarts in place")
+	assert.Contains(t, w.execs[len(w.execs)-1].Opts.Command[6], "touch "+appRestart)
 	require.NoError(t, w.ClearDatabase(ctx))
 	assert.False(t, exists("web-dev", "postgres"))
 	assert.True(t, exists("web-dev", "web"))
@@ -336,6 +352,134 @@ func TestRestartAndClear(t *testing.T) {
 	require.NoError(t, w.Restart(ctx, "box", false))
 	assert.False(t, exists("web-box", "devbox"))
 	require.Error(t, w.Restart(ctx, "database", false))
+}
+
+// A release that cannot be deleted (a kind the server may not read) keeps
+// nothing running and does not block the next runs.
+func TestTurnOff_ForbiddenRelease(t *testing.T) {
+	w := newWorld(t)
+	w.on(t)
+	ctx := t.Context()
+	w.add(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "web-dev", Name: "ct-inventory-web"}})
+	w.cluster.DeleteHook = func(string, string) (int, error) {
+		return 0, fmt.Errorf("deleting resources: %w", apierrors.NewForbidden(schema.GroupResource{Resource: "roles"}, "x", nil))
+	}
+	require.NoError(t, w.TurnOff(ctx, "done"))
+	require.NoError(t, w.reconcile(ctx))
+	_, err := w.kube.CoreV1().ConfigMaps("web-dev").Get(ctx, "ct-inventory-web", metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err))
+	assert.Equal(t, map[string]int32{"postgres": 0, "photos": 0, "devbox": 0}, w.replicas)
+
+	w = newWorld(t)
+	w.on(t)
+	w.cluster.DeleteHook = func(string, string) (int, error) { return 0, fmt.Errorf("the API is down") }
+	require.NoError(t, w.TurnOff(ctx, "done"))
+	require.Error(t, w.reconcile(ctx), "tries again")
+	assert.Zero(t, w.replicas["postgres"], "the rest goes anyway")
+}
+
+func TestQuickOffAndOnStartsClean(t *testing.T) {
+	w := newWorld(t)
+	w.on(t)
+	require.NoError(t, w.TurnOff(t.Context(), "done"))
+	require.NoError(t, w.TurnOn(t.Context(), "release/2.0.0"))
+	released := w.released
+	require.NoError(t, w.reconcile(t.Context()))
+	assert.Equal(t, released+1, w.released, "the old release and database went first")
+	assert.EqualValues(t, 1, w.replicas["postgres"])
+	st, err := w.loadState(t.Context())
+	require.NoError(t, err)
+	assert.False(t, st.Cleanup)
+	require.NoError(t, w.reconcile(t.Context()))
+	assert.Equal(t, released+1, w.released, "once")
+}
+
+func (w *world) podExists(ns, name string) bool {
+	_, err := w.kube.CoreV1().Pods(ns).Get(context.Background(), name, metav1.GetOptions{})
+	return err == nil
+}
+
+func TestBoxWithAnOldStateRestarts(t *testing.T) {
+	w := newWorld(t)
+	w.on(t)
+	w.files["devbox:"+gitFollows] = "branch=release/1.0.0 commit="
+	w.files["devbox:"+boxFollows] = "image="
+	require.NoError(t, w.reconcile(t.Context()))
+	assert.True(t, w.podExists("web-box", "devbox"))
+	w.files["devbox:"+gitFollows] = "branch=release/0.9.0 commit="
+	st, err := w.Status(t.Context())
+	require.NoError(t, err)
+	assert.False(t, st.Ready, "the commit of the other branch does not count")
+	assert.Contains(t, st.Box.Error, "restarting to follow")
+	require.NoError(t, w.reconcile(t.Context()))
+	assert.False(t, w.podExists("web-box", "devbox"))
+}
+
+func TestReplacedDatabaseRestartsTheImage(t *testing.T) {
+	w := newWorld(t)
+	w.on(t)
+	ctx := t.Context()
+	pods := corev1.SchemeGroupVersion.WithResource("pods")
+	db := pod("web-dev", "postgres", "postgres")
+	setUID := func(uid string) {
+		db.UID = types.UID(uid)
+		require.NoError(t, w.kube.Tracker().Update(pods, db, "web-dev"))
+	}
+	setUID("one")
+	require.NoError(t, w.reconcile(ctx))
+	setUID("two")
+	require.NoError(t, w.reconcile(ctx))
+	assert.True(t, w.podExists("web-dev", "web"), "the sources look themselves")
+	require.NoError(t, w.UseImage(ctx, sha2))
+	require.NoError(t, w.reconcile(ctx))
+	assert.True(t, w.podExists("web-dev", "web"))
+	setUID("three")
+	require.NoError(t, w.reconcile(ctx))
+	assert.False(t, w.podExists("web-dev", "web"))
+}
+
+func TestStatus_NotReady(t *testing.T) {
+	ready := func(change func(*world)) Status {
+		w := newWorld(t)
+		w.on(t)
+		change(w)
+		st, err := w.Status(t.Context())
+		require.NoError(t, err)
+		return st
+	}
+	assert.True(t, ready(func(*world) {}).Ready)
+	pods, deployments := corev1.SchemeGroupVersion.WithResource("pods"), appsv1.SchemeGroupVersion.WithResource("deployments")
+
+	// The box asked for the image, the pod of the sources still answers with that commit.
+	st := ready(func(w *world) { require.NoError(t, w.UseImage(t.Context(), sha1)) })
+	assert.False(t, st.Ready)
+	assert.Contains(t, st.App.Error, "still runs the sources")
+	// And the other way round.
+	st = ready(func(w *world) {
+		p := pod("web-dev", "web", "web")
+		p.Spec.Containers[0].Image = testProject().ImagePrefix + sha1
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		require.NoError(t, w.kube.Tracker().Update(pods, p, "web-dev"))
+	})
+	assert.False(t, st.Ready)
+	assert.Contains(t, st.App.Error, "still runs the image")
+
+	st = ready(func(w *world) {
+		d := deployment("web-dev", "web")
+		d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Message: "exceeded quota"}}
+		require.NoError(t, w.kube.Tracker().Update(deployments, d, "web-dev"))
+	})
+	assert.False(t, st.Ready)
+	assert.Equal(t, "exceeded quota", st.App.Error)
+
+	st = ready(func(w *world) {
+		p := pod("web-box", "devbox", "devbox")
+		p.Status.ContainerStatuses = append(p.Status.ContainerStatuses, corev1.ContainerStatus{Name: gitContainer,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CreateContainerConfigError"}}})
+		require.NoError(t, w.kube.Tracker().Update(pods, p, "web-box"))
+	})
+	assert.False(t, st.Box.Running)
+	assert.Contains(t, st.Box.Error, "CreateContainerConfigError")
 }
 
 func TestTailBuffer(t *testing.T) {

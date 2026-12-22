@@ -88,6 +88,47 @@ jobs:
           push: true
           tags: ghcr.io/cloudticon/ct-controller:${{ github.ref_name }}
 
+  devbox-images:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - image: ct-devbox
+            binary: ct-devbox
+            version: main.version
+            dockerfile: Dockerfile.ct-devbox
+          - image: ct-devbox-box
+            binary: ct
+            version: github.com/cloudticon/ct/internal/cli.version
+            dockerfile: Dockerfile.devbox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ${{ matrix.binary }}
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -ldflags="-s -w -X ${{ matrix.version }}=${{ github.ref_name }}" -o ${{ matrix.binary }} ./cmd/${{ matrix.binary }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/cloudticon/${{ matrix.image }}:${{ github.ref_name }}
+
   controller-manifest:
     needs: test
     runs-on: ubuntu-latest

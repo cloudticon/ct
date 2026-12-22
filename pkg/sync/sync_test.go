@@ -398,6 +398,7 @@ type podSwitchingExecutor struct {
 	tarsTo   []string
 	failPods map[string]bool
 	restarts int
+	failTars int // fail this many tar runs, whatever the pod
 }
 
 func (p *podSwitchingExecutor) ContainerID(_ context.Context, _, pod, _ string) (string, error) {
@@ -419,6 +420,10 @@ func (p *podSwitchingExecutor) ExecPod(_ context.Context, _, pod string, opts k8
 		return fmt.Errorf("pods %q not found", pod)
 	}
 	if opts.Command[0] == "tar" {
+		if p.failTars > 0 {
+			p.failTars--
+			return errors.New("connection lost")
+		}
 		p.tarsTo = append(p.tarsTo, pod)
 	}
 	return nil
@@ -496,6 +501,36 @@ func TestSyncerRun_FailedIncrementalSyncMovesToNewPod(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "b.txt"), []byte("y"), 0o644))
 	require.Eventually(t, func() bool { return exec.tarredTo("pod-2") }, 3*time.Second, 10*time.Millisecond,
 		"sync kept targeting the deleted pod")
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// An incremental sync can also fail while the pod stays (a lost connection):
+// its files must not be forgotten.
+func TestSyncerRun_FailedIncrementalSyncRepeatsInTheSamePod(t *testing.T) {
+	setPodCheckInterval(t, 20*time.Millisecond)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o644))
+
+	exec := &podSwitchingExecutor{current: "pod-1"}
+	s := NewSyncer(exec, "demo", map[string]string{"app": "x"}, SyncRule{From: root, To: "/app", Polling: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	tars := func() int {
+		exec.mu.Lock()
+		defer exec.mu.Unlock()
+		return len(exec.tarsTo)
+	}
+	require.Eventually(t, func() bool { return tars() == 1 }, 2*time.Second, 10*time.Millisecond)
+
+	exec.mu.Lock()
+	exec.failTars = 1
+	exec.mu.Unlock()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "b.txt"), []byte("y"), 0o644))
+	require.Eventually(t, func() bool { return tars() == 2 }, 3*time.Second, 10*time.Millisecond, "the lost batch was not repeated")
 
 	cancel()
 	require.NoError(t, <-done)

@@ -23,6 +23,7 @@ checkout() { # <ref or commit>
   echo "[git] $(now) checked out $current"
 }
 
+printf 'branch=%s commit=%s\n' "${BRANCH:-}" "${COMMIT:-}" > /work/git-follows # ct-devbox compares it with the wanted state
 current=""
 ref=${COMMIT:-refs/heads/${BRANCH:-}}
 trap 'exit 0' TERM INT

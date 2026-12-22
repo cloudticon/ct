@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -28,6 +29,9 @@ const (
 	gitLastError = "/work/git-last-error"
 	boxError     = "/work/box-error"
 	boxLastError = "/work/box-last-error"
+	// What the two containers of the box started with.
+	gitFollows = "/work/git-follows"
+	boxFollows = "/work/box-follows"
 	// boxContainer runs commands; the other container of the box holds the
 	// GitHub token and is never entered.
 	boxContainer = "devbox"
@@ -58,6 +62,7 @@ type Status struct {
 	Image      string `json:"image,omitempty"`
 	Ready      bool   `json:"ready" jsonschema:"the app answers with the last commit the box fetched"`
 	TurnsOffAt string `json:"turnsOffAt,omitempty" jsonschema:"when it switches itself off if nobody uses it"`
+	Problem    string `json:"problem,omitempty" jsonschema:"why the environment cannot be switched on or off now; it keeps trying"`
 	Pods       int    `json:"pods" jsonschema:"pods that still exist, all parts together"`
 	Database   Part   `json:"database"`
 	App        Part   `json:"app"`
@@ -72,6 +77,9 @@ func (e *Env) Status(ctx context.Context) (Status, error) {
 	}
 	p := e.project
 	out := Status{Project: e.name, Enabled: st.Enabled, Note: st.Note}
+	e.problemMu.Lock()
+	out.Problem = e.problem
+	e.problemMu.Unlock()
 	if out.Pods, err = e.countPods(ctx); err != nil {
 		return Status{}, err
 	}
@@ -88,7 +96,7 @@ func (e *Env) Status(ctx context.Context) (Status, error) {
 	for _, f := range []func(){
 		func() { out.Database = e.databaseStatus(ctx) },
 		func() { out.App = e.appStatus(ctx, st) },
-		func() { out.Box = e.boxStatus(ctx) },
+		func() { out.Box = e.boxStatus(ctx, st) },
 	} {
 		wg.Add(1)
 		go func() { defer wg.Done(); f() }()
@@ -98,7 +106,8 @@ func (e *Env) Status(ctx context.Context) (Status, error) {
 	if st.Commit != "" {
 		want = st.Commit
 	}
-	out.Ready = out.App.Running && out.Database.Running && want != "" && out.App.Commit == want
+	out.Ready = !st.Cleanup && out.App.Running && out.App.Error == "" && out.Database.Running &&
+		want != "" && out.App.Commit == want
 	return out, nil
 }
 
@@ -125,12 +134,17 @@ func (e *Env) appStatus(ctx context.Context, st state) Part {
 	if pod == nil || part.Error != "" {
 		return part
 	}
+	problem := e.rolloutProblem(ctx, e.project.Namespace, t.Deployment)
 	image := containerImage(pod, t.Container)
 	if prefix := e.project.ImagePrefix; prefix != "" && strings.HasPrefix(image, prefix) {
 		// A CI image keeps its probes: ready means that it answers.
-		if podReady(pod) {
-			part.Running, part.Commit = true, strings.TrimPrefix(image, prefix)
-		} else {
+		part.Running, part.Commit = podReady(pod), strings.TrimPrefix(image, prefix)
+		switch {
+		case problem != "":
+			part.Error = problem
+		case image != st.Image:
+			part.Error = "still runs the image " + image
+		case !part.Running:
 			part.Error = "the image does not answer its readiness probe yet"
 		}
 		return part
@@ -142,32 +156,50 @@ func (e *Env) appStatus(ctx context.Context, st state) Part {
 	}
 	part.Commit = files[appRunning]
 	part.Running = part.Commit != ""
-	part.Error = files[appError]
+	part.Error = joinNonEmpty(problem, files[appError])
+	switch {
+	case part.Error != "":
+	case st.Image != "":
+		part.Error = "still runs the sources, not the image"
+	case !part.Running:
+		part.Error = "starting"
+	}
 	part.LastError = firstNonEmpty(files[appLastError], part.LastError)
 	return part
 }
 
-func (e *Env) boxStatus(ctx context.Context) Part {
+func (e *Env) boxStatus(ctx context.Context, st state) Part {
 	b := e.project.Box
 	pod, part := e.findPod(ctx, b.Namespace, b.Deployment, boxContainer)
 	if pod == nil || part.Error != "" {
 		return part
 	}
-	files, err := e.readFiles(ctx, pod, boxContainer, boxMark, gitError, boxError, gitLastError, boxLastError)
+	git := containerPart(pod, gitContainer)
+	files, err := e.readFiles(ctx, pod, boxContainer, boxMark, gitError, boxError, gitLastError, boxLastError, gitFollows, boxFollows)
 	if err != nil {
 		part.Error = err.Error()
 		return part
 	}
-	part.Running = true
+	if git.Error != "" {
+		git.Error = "fetching the branch: " + git.Error
+	}
+	part.Running = git.Error == ""
+	part.Error = joinNonEmpty(git.Error, files[gitError], files[boxError])
+	part.LastError = firstNonEmpty(joinNonEmpty(files[gitLastError], files[boxLastError]), part.LastError, git.LastError)
+	if !followsState(files, st) {
+		part.Error = joinNonEmpty("restarting to follow the new branch or image", part.Error)
+		return part // its commit says nothing about the wanted branch
+	}
 	part.Commit, _, _ = strings.Cut(files[boxMark], "\n")
-	part.Error = joinNonEmpty(files[gitError], files[boxError])
-	part.LastError = firstNonEmpty(joinNonEmpty(files[gitLastError], files[boxLastError]), part.LastError)
 	return part
 }
 
-// boxCommit is the last commit the box fetched, "" when it cannot tell.
-func (e *Env) boxCommit(ctx context.Context) string {
-	return e.boxStatus(ctx).Commit
+// followsState tells whether the box started with this state. A file that is
+// not there yet does not count against it: the box is starting.
+func followsState(files map[string]string, st state) bool {
+	git, box := files[gitFollows], files[boxFollows]
+	return (git == "" || git == "branch="+st.Branch+" commit="+st.Commit) &&
+		(box == "" || box == "image="+st.Image)
 }
 
 // findPod returns the newest live pod of a Deployment and what Kubernetes
@@ -187,14 +219,17 @@ func (e *Env) findPod(ctx context.Context, ns, app, container string) (*corev1.P
 	if pod == nil {
 		return nil, Part{Error: e.whyNoPod(ctx, ns, app)}
 	}
-	var part Part
+	return pod, containerPart(pod, container)
+}
+
+// containerPart is what Kubernetes says about one container.
+func containerPart(pod *corev1.Pod, container string) Part {
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
-			part.Error = "cannot be scheduled: " + cond.Message
-			return pod, part
+			return Part{Error: "cannot be scheduled: " + cond.Message}
 		}
 	}
-	part.Error = "the container is starting"
+	part := Part{Error: "the container is starting"}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name != container {
 			continue
@@ -212,7 +247,7 @@ func (e *Env) findPod(ctx context.Context, ns, app, container string) (*corev1.P
 			part.Error = fmt.Sprintf("the container ended: %s, exit code %d", cs.State.Terminated.Reason, cs.State.Terminated.ExitCode)
 		}
 	}
-	return pod, part
+	return part
 }
 
 func (e *Env) whyNoPod(ctx context.Context, ns, app string) string {
@@ -223,12 +258,27 @@ func (e *Env) whyNoPod(ctx context.Context, ns, app string) string {
 		}
 		return err.Error()
 	}
+	return firstNonEmpty(replicaFailure(d), "no pod yet")
+}
+
+// rolloutProblem tells why a new version of a Deployment does not come up
+// while the pod of the old one still answers.
+func (e *Env) rolloutProblem(ctx context.Context, ns, app string) string {
+	d, err := e.kube.AppsV1().Deployments(ns).Get(ctx, app, metav1.GetOptions{})
+	if err != nil {
+		return err.Error()
+	}
+	return replicaFailure(d)
+}
+
+// replicaFailure is set when a quota or an admission rule refuses the pods.
+func replicaFailure(d *appsv1.Deployment) string {
 	for _, c := range d.Status.Conditions {
-		if string(c.Type) == "ReplicaFailure" { // e.g. refused by a quota or an admission rule
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
 			return c.Message
 		}
 	}
-	return "no pod yet"
+	return ""
 }
 
 func podReady(pod *corev1.Pod) bool {
@@ -347,30 +397,47 @@ func (e *Env) Restart(ctx context.Context, what string, clean bool) error {
 	case "box":
 		return e.deletePods(ctx, p.Box.Namespace, p.Box.Deployment)
 	case "app":
-		if !clean && st.Image == "" {
-			pod, part := e.findPod(ctx, p.Namespace, p.App.Deployment, p.App.Container)
-			if pod != nil && part.Error == "" {
-				if _, err := e.exec(ctx, pod, p.App.Container, probeTimeout, "touch "+appRestart); err == nil {
-					return nil
-				}
-			}
+		if clean || st.Image != "" || !e.restartInPlace(ctx) {
+			return e.deletePods(ctx, p.Namespace, p.App.Deployment)
 		}
-		return e.deletePods(ctx, p.Namespace, p.App.Deployment)
+		return nil
 	}
 	return errors.New(`what must be "app" or "box"`)
 }
 
-// ClearDatabase replaces the database with an empty one. The app migrates it
-// when it starts: from sources it notices by itself, an image is restarted.
+// restartInPlace asks the supervisor of the sources (dev-run.sh) for a
+// restart. The app does not count as running from this moment on.
+func (e *Env) restartInPlace(ctx context.Context) bool {
+	t := e.project.App
+	pod, part := e.findPod(ctx, e.project.Namespace, t.Deployment, t.Container)
+	if pod == nil || part.Error != "" {
+		return false
+	}
+	_, err := e.exec(ctx, pod, t.Container, probeTimeout, "rm -f "+appRunning+" && touch "+appRestart)
+	return err == nil
+}
+
+// ClearDatabase replaces the database with an empty one and restarts the app,
+// which migrates it.
 func (e *Env) ClearDatabase(ctx context.Context) error {
 	st, err := e.touch(ctx)
 	if err != nil {
 		return err
 	}
-	if err := e.deletePods(ctx, e.project.Namespace, e.project.Database.Deployment); err != nil {
+	p := e.project
+	old, _ := e.findPod(ctx, p.Namespace, p.Database.Deployment, p.Database.Container)
+	if err := e.deletePods(ctx, p.Namespace, p.Database.Deployment); err != nil {
 		return err
 	}
-	if st.Image != "" {
+	if old != nil { // or the app would come back to it and migrate nothing
+		if err := e.waitGone(ctx, old); err != nil {
+			return err
+		}
+	}
+	if _, err := e.changeState(ctx, func(s *state) (bool, error) { s.DatabaseID = ""; return true, nil }); err != nil {
+		return err
+	}
+	if st.Image != "" || !e.restartInPlace(ctx) {
 		return e.deletePods(ctx, e.project.Namespace, e.project.App.Deployment)
 	}
 	return nil

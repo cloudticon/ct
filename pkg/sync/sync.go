@@ -146,7 +146,9 @@ func (s *Syncer) run(ctx context.Context, signalReady func()) error {
 			if err := s.incrementalSync(ctx, batch); err != nil && ctx.Err() == nil {
 				log.Printf("%s incremental sync error: %v", color.YellowString("[sync]"), err)
 				// The usual cause is that the pod is gone; move on to its
-				// replacement (the full sync covers this batch as well).
+				// replacement (the full sync covers this batch as well). Also
+				// when the pod is still the same: the batch is not in it.
+				s.podName = ""
 				s.followPod(ctx, 0)
 			}
 		case <-podCheck.C:

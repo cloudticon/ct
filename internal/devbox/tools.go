@@ -35,13 +35,20 @@ func NewServer(envs map[string]*Env, log *slog.Logger, version string) *mcp.Serv
 	type none struct{}
 	add(srv, s, "list_projects", read, "The projects with an environment and whether it is on.",
 		func(ctx context.Context, _ none) (any, error) {
-			var out []Status
+			type project struct {
+				Project string `json:"project"`
+				Enabled bool   `json:"enabled"`
+				Branch  string `json:"branch,omitempty"`
+				URL     string `json:"url"`
+				Note    string `json:"note,omitempty"`
+			}
+			var out []project
 			for _, name := range s.names() {
 				st, err := s.envs[name].loadState(ctx)
 				if err != nil {
 					return nil, err
 				}
-				out = append(out, Status{Project: name, Enabled: st.Enabled, Branch: st.Branch, URL: s.envs[name].project.URL, Note: st.Note})
+				out = append(out, project{name, st.Enabled, st.Branch, s.envs[name].project.URL, st.Note})
 			}
 			return out, nil
 		})

@@ -2,6 +2,7 @@ package devbox
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,16 +22,17 @@ type state struct {
 	LastUsed   time.Time
 	LastCommit string // last commit the box had
 	Note       string // why the environment was switched off
+	// Cleanup is set by every switch-off and cleared once everything is gone,
+	// so that a quick turn_on does not keep the old database and box.
+	Cleanup    bool
+	DatabaseID string // UID of the database pod the app was started with
 }
 
 func (s state) data() map[string]string {
-	enabled := "false"
-	if s.Enabled {
-		enabled = "true"
-	}
 	return map[string]string{
-		"ENABLED": enabled, "BRANCH": s.Branch, "COMMIT": s.Commit, "CI_IMAGE": s.Image,
+		"ENABLED": strconv.FormatBool(s.Enabled), "BRANCH": s.Branch, "COMMIT": s.Commit, "CI_IMAGE": s.Image,
 		"LAST_USED": s.LastUsed.UTC().Format(time.RFC3339), "LAST_COMMIT": s.LastCommit, "NOTE": s.Note,
+		"CLEANUP": strconv.FormatBool(s.Cleanup), "DATABASE_ID": s.DatabaseID,
 	}
 }
 
@@ -45,7 +47,8 @@ func (e *Env) loadState(ctx context.Context) (state, error) {
 	d := cm.Data
 	used, _ := time.Parse(time.RFC3339, d["LAST_USED"])
 	return state{Enabled: d["ENABLED"] == "true", Branch: d["BRANCH"], Commit: d["COMMIT"], Image: d["CI_IMAGE"],
-		LastUsed: used, LastCommit: d["LAST_COMMIT"], Note: d["NOTE"]}, nil
+		LastUsed: used, LastCommit: d["LAST_COMMIT"], Note: d["NOTE"],
+		Cleanup: d["CLEANUP"] == "true", DatabaseID: d["DATABASE_ID"]}, nil
 }
 
 // changeState reads the state, lets change edit it and writes it back when

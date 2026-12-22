@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -40,6 +41,9 @@ type Env struct {
 	stateMu sync.Mutex
 	wake    chan struct{}
 	isOff   bool // the worker's: everything was removed and nothing appeared since
+
+	problemMu sync.Mutex
+	problem   string // what the last run of the worker failed on
 }
 
 // NewEnv returns the environment of one project.
@@ -119,7 +123,7 @@ func (e *Env) switchTo(ctx context.Context, change func(*state) error) error {
 // TurnOff switches the environment off; the worker does the rest.
 func (e *Env) TurnOff(ctx context.Context, note string) error {
 	_, err := e.changeState(ctx, func(s *state) (bool, error) {
-		s.Enabled, s.Commit, s.Image, s.Note = false, "", "", note
+		s.Enabled, s.Cleanup, s.Commit, s.Image, s.Note = false, true, "", "", note
 		return true, nil
 	})
 	e.wakeUp()
@@ -131,9 +135,11 @@ func (e *Env) Run(ctx context.Context, every time.Duration) {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
-		if err := e.reconcile(ctx); err != nil && ctx.Err() == nil {
+		err := e.reconcile(ctx)
+		if err != nil && ctx.Err() == nil {
 			e.log.Error("reconcile", "error", err)
 		}
+		e.setProblem(err)
 		select {
 		case <-ctx.Done():
 			return
@@ -143,16 +149,30 @@ func (e *Env) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
+func (e *Env) setProblem(err error) {
+	e.problemMu.Lock()
+	defer e.problemMu.Unlock()
+	e.problem = ""
+	if err != nil {
+		e.problem = err.Error()
+	}
+}
+
 func (e *Env) reconcile(ctx context.Context) error {
 	st, err := e.loadState(ctx)
 	if err != nil {
 		return err
 	}
-	if !st.Enabled {
-		return e.ensureOff(ctx)
+	if !st.Enabled || st.Cleanup {
+		if err := e.ensureOff(ctx); err != nil {
+			return err
+		}
+		if st, err = e.cleanedUp(ctx); err != nil || !st.Enabled {
+			return err
+		}
 	}
 	e.isOff = false
-	commit := e.boxCommit(ctx)
+	commit := e.boxStatus(ctx, st).Commit
 	st, err = e.changeState(ctx, func(s *state) (bool, error) {
 		switch {
 		case !s.Enabled:
@@ -160,7 +180,7 @@ func (e *Env) reconcile(ctx context.Context) error {
 		case commit != "" && commit != s.LastCommit: // a push is use too
 			s.LastCommit, s.LastUsed = commit, e.now()
 		case e.now().Sub(s.LastUsed) > e.idle:
-			s.Enabled, s.Commit, s.Image = false, "", ""
+			s.Enabled, s.Cleanup, s.Commit, s.Image = false, true, "", ""
 			s.Note = fmt.Sprintf("switched off after %s without use", e.idle)
 			e.log.Info("idle, switching off", "lastUsed", s.LastUsed)
 		default:
@@ -172,10 +192,63 @@ func (e *Env) reconcile(ctx context.Context) error {
 		return err
 	}
 	if !st.Enabled {
-		return e.ensureOff(ctx)
+		if err := e.ensureOff(ctx); err != nil {
+			return err
+		}
+		_, err := e.cleanedUp(ctx)
+		return err
 	}
 	return errors.Join(e.scale(ctx, 1, e.project.Namespace, e.services()...),
-		e.scale(ctx, 1, e.project.Box.Namespace, e.project.Box.Deployment))
+		e.scale(ctx, 1, e.project.Box.Namespace, e.project.Box.Deployment),
+		e.refollow(ctx, st), e.checkDatabase(ctx))
+}
+
+func (e *Env) cleanedUp(ctx context.Context) (state, error) {
+	return e.changeState(ctx, func(s *state) (bool, error) {
+		write := s.Cleanup
+		s.Cleanup, s.DatabaseID = false, ""
+		return write, nil
+	})
+}
+
+// refollow restarts a box that started before the last change of the state.
+func (e *Env) refollow(ctx context.Context, st state) error {
+	b := e.project.Box
+	pod, part := e.findPod(ctx, b.Namespace, b.Deployment, boxContainer)
+	if pod == nil || part.Error != "" {
+		return nil
+	}
+	files, err := e.readFiles(ctx, pod, boxContainer, gitFollows, boxFollows)
+	if err != nil || followsState(files, st) {
+		return nil // a box that cannot answer shows in the status
+	}
+	e.log.Info("the box follows an old state, restarting it")
+	return e.deletePods(ctx, b.Namespace, b.Deployment)
+}
+
+// checkDatabase restarts a CI image when its database was replaced: only a
+// start of the app migrates the new, empty one. The sources look themselves.
+func (e *Env) checkDatabase(ctx context.Context) error {
+	t := e.project.Database
+	pod, part := e.findPod(ctx, e.project.Namespace, t.Deployment, t.Container)
+	if pod == nil || part.Error != "" {
+		return nil
+	}
+	replaced := false
+	st, err := e.changeState(ctx, func(s *state) (bool, error) {
+		id := string(pod.UID)
+		if !s.Enabled || s.DatabaseID == id {
+			return false, nil
+		}
+		replaced = s.DatabaseID != ""
+		s.DatabaseID = id
+		return true, nil
+	})
+	if err != nil || !replaced || st.Image == "" {
+		return err
+	}
+	e.log.Info("the database was replaced, restarting the app")
+	return e.deletePods(ctx, e.project.Namespace, e.project.App.Deployment)
 }
 
 // services are the Deployments of the app's namespace that GitOps owns.
@@ -200,13 +273,15 @@ func (e *Env) ensureOff(ctx context.Context) error {
 	if err := e.waitNoPods(ctx, p.Box.Namespace, p.Box.Deployment); err != nil {
 		return err
 	}
-	if _, err := e.cluster.DeleteRelease(ctx, p.Namespace, p.Release, k8s.DeleteOpts{}); err != nil {
-		return err
+	// Each step runs whatever the others say: nothing may keep pods alive.
+	_, err := e.cluster.DeleteRelease(ctx, p.Namespace, p.Release, k8s.DeleteOpts{})
+	if apierrors.IsForbidden(err) {
+		// The branch rendered a kind the box may not create, so there is
+		// nothing to delete; the inventory still names it.
+		e.log.Warn("dropping the inventory of the release", "error", err)
+		err = ignoreNotFound(e.kube.CoreV1().ConfigMaps(p.Namespace).Delete(ctx, "ct-inventory-"+p.Release, metav1.DeleteOptions{}))
 	}
-	if err := e.deleteLeftovers(ctx); err != nil {
-		return err
-	}
-	if err := e.scale(ctx, 0, p.Namespace, e.services()...); err != nil {
+	if err := errors.Join(err, e.deleteLeftovers(ctx), e.scale(ctx, 0, p.Namespace, e.services()...)); err != nil {
 		return err
 	}
 	e.isOff = true
@@ -285,27 +360,43 @@ func (e *Env) deletePods(ctx context.Context, ns, app string) error {
 	if err != nil {
 		return err
 	}
+	grace := int64(2) // Postgres would wait for its clients
 	var errs []error
 	for _, pod := range pods.Items {
-		errs = append(errs, ignoreNotFound(e.kube.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{})))
+		errs = append(errs, ignoreNotFound(e.kube.CoreV1().Pods(ns).Delete(ctx, pod.Name, metav1.DeleteOptions{GracePeriodSeconds: &grace})))
 	}
 	return errors.Join(errs...)
 }
 
 func (e *Env) waitNoPods(ctx context.Context, ns, app string) error {
+	return poll(ctx, "pods of "+ns+"/"+app, func(ctx context.Context) (bool, error) {
+		pods, err := e.kube.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "app=" + app})
+		return err == nil && len(pods.Items) == 0, err
+	})
+}
+
+func (e *Env) waitGone(ctx context.Context, pod *corev1.Pod) error {
+	return poll(ctx, "pod "+pod.Name, func(ctx context.Context) (bool, error) {
+		now, err := e.kube.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return err == nil && now.UID != pod.UID, err
+	})
+}
+
+// poll waits until gone says so.
+func poll(ctx context.Context, what string, gone func(context.Context) (bool, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, boxGoneWait)
 	defer cancel()
 	for {
-		pods, err := e.kube.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: "app=" + app})
-		if err != nil {
+		done, err := gone(ctx)
+		if done || err != nil {
 			return err
-		}
-		if len(pods.Items) == 0 {
-			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("pods of %s/%s are still there: %w", ns, app, ctx.Err())
+			return fmt.Errorf("%s: still there: %w", what, ctx.Err())
 		case <-time.After(pollEvery):
 		}
 	}

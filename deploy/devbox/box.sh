@@ -7,6 +7,7 @@ set -uo pipefail
 . /devbox/errors.sh
 MARK=/work/src/zz.devbox-commit
 
+printf 'image=%s\n' "${CI_IMAGE:-}" > /work/box-follows # ct-devbox compares it with the wanted state
 touch /work/alive
 until [ -z "${PREPARE:-}" ] || out=$(timeout 60 sh -c "$PREPARE" 2>&1); do
   fail box "prepare: $(tail -n 1 <<< "$out")"
