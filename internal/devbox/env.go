@@ -234,21 +234,22 @@ func (e *Env) checkDatabase(ctx context.Context) error {
 	if pod == nil || part.Error != "" {
 		return nil
 	}
-	replaced := false
-	st, err := e.changeState(ctx, func(s *state) (bool, error) {
-		id := string(pod.UID)
-		if !s.Enabled || s.DatabaseID == id {
-			return false, nil
-		}
-		replaced = s.DatabaseID != ""
-		s.DatabaseID = id
-		return true, nil
-	})
-	if err != nil || !replaced || st.Image == "" {
+	id := string(pod.UID)
+	st, err := e.loadState(ctx)
+	if err != nil || !st.Enabled || st.DatabaseID == id {
 		return err
 	}
-	e.log.Info("the database was replaced, restarting the app")
-	return e.deletePods(ctx, e.project.Namespace, e.project.App.Deployment)
+	if st.DatabaseID != "" && st.Image != "" {
+		e.log.Info("the database was replaced, restarting the app")
+		if err := e.deletePods(ctx, e.project.Namespace, e.project.App.Deployment); err != nil {
+			return err // the old ID stays: tried again
+		}
+	}
+	_, err = e.changeState(ctx, func(s *state) (bool, error) {
+		s.DatabaseID = id
+		return s.Enabled, nil
+	})
+	return err
 }
 
 // services are the Deployments of the app's namespace that GitOps owns.
@@ -275,7 +276,7 @@ func (e *Env) ensureOff(ctx context.Context) error {
 	}
 	// Each step runs whatever the others say: nothing may keep pods alive.
 	_, err := e.cluster.DeleteRelease(ctx, p.Namespace, p.Release, k8s.DeleteOpts{})
-	if apierrors.IsForbidden(err) {
+	if allForbidden(err) {
 		// The branch rendered a kind the box may not create, so there is
 		// nothing to delete; the inventory still names it.
 		e.log.Warn("dropping the inventory of the release", "error", err)
@@ -283,6 +284,12 @@ func (e *Env) ensureOff(ctx context.Context) error {
 	}
 	if err := errors.Join(err, e.deleteLeftovers(ctx), e.scale(ctx, 0, p.Namespace, e.services()...)); err != nil {
 		return err
+	}
+	// Scaled back up too soon, the old database pod would simply stay.
+	for _, name := range e.services() {
+		if err := e.waitNoPods(ctx, p.Namespace, name); err != nil {
+			return err
+		}
 	}
 	e.isOff = true
 	return nil
@@ -330,6 +337,17 @@ func (e *Env) deleteLeftovers(ctx context.Context) error {
 		errs = append(errs, ignoreNotFound(e.kube.BatchV1().Jobs(ns).Delete(ctx, j.Name, opts)))
 	}
 	return errors.Join(errs...)
+}
+
+// allForbidden tells whether every error joined in err is a refusal.
+func allForbidden(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(err error) bool { return !allForbidden(err) })
+	case interface{ Unwrap() error }:
+		return allForbidden(e.Unwrap())
+	}
+	return apierrors.IsForbidden(err)
 }
 
 func ignoreNotFound(err error) error {

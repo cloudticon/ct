@@ -46,6 +46,7 @@ while :; do
     seen=$(commit)
     if [ "$(manifest_hash)" != "$manifests" ]; then
       echo "[box] $(now) manifests changed: restarting ct dev"
+      echo "applying changed manifests" > /work/box-error # not ready until `fine` below
       stop_ct
       start_ct
       continue

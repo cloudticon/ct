@@ -60,7 +60,7 @@ type Status struct {
 	Branch     string `json:"branch,omitempty"`
 	Mode       string `json:"mode,omitempty" jsonschema:"source (files of the branch) or image (built by CI)"`
 	Image      string `json:"image,omitempty"`
-	Ready      bool   `json:"ready" jsonschema:"the app answers with the last commit the box fetched"`
+	Ready      bool   `json:"ready" jsonschema:"the app answers with the last commit the box fetched and nothing is wrong"`
 	TurnsOffAt string `json:"turnsOffAt,omitempty" jsonschema:"when it switches itself off if nobody uses it"`
 	Problem    string `json:"problem,omitempty" jsonschema:"why the environment cannot be switched on or off now; it keeps trying"`
 	Pods       int    `json:"pods" jsonschema:"pods that still exist, all parts together"`
@@ -106,7 +106,7 @@ func (e *Env) Status(ctx context.Context) (Status, error) {
 	if st.Commit != "" {
 		want = st.Commit
 	}
-	out.Ready = !st.Cleanup && out.App.Running && out.App.Error == "" && out.Database.Running &&
+	out.Ready = !st.Cleanup && out.App.Running && out.App.Error == "" && out.Database.Running && out.Box.Error == "" &&
 		want != "" && out.App.Commit == want
 	return out, nil
 }

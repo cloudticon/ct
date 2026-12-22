@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -297,6 +298,7 @@ func TestCIImageAndBack(t *testing.T) {
 	assert.Equal(t, "ghcr.io/acme/web:devbox-"+sha2, cm.Data["CI_IMAGE"])
 	_, err := w.kube.CoreV1().Pods("web-box").Get(t.Context(), "devbox", metav1.GetOptions{})
 	require.Error(t, err, "the box restarts to read the change")
+	w.add(t, boxPod())
 	_, err = w.kube.CoreV1().Pods("web-dev").Get(t.Context(), "postgres", metav1.GetOptions{})
 	require.NoError(t, err, "the database stays")
 
@@ -372,10 +374,15 @@ func TestTurnOff_ForbiddenRelease(t *testing.T) {
 
 	w = newWorld(t)
 	w.on(t)
-	w.cluster.DeleteHook = func(string, string) (int, error) { return 0, fmt.Errorf("the API is down") }
+	w.add(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "web-dev", Name: "ct-inventory-web"}})
+	w.cluster.DeleteHook = func(string, string) (int, error) {
+		return 0, fmt.Errorf("deleting: %w", errors.Join(apierrors.NewForbidden(schema.GroupResource{Resource: "roles"}, "x", nil), errors.New("the API is down")))
+	}
 	require.NoError(t, w.TurnOff(ctx, "done"))
 	require.Error(t, w.reconcile(ctx), "tries again")
 	assert.Zero(t, w.replicas["postgres"], "the rest goes anyway")
+	_, err = w.kube.CoreV1().ConfigMaps("web-dev").Get(ctx, "ct-inventory-web", metav1.GetOptions{})
+	require.NoError(t, err, "an object may still be there")
 }
 
 func TestQuickOffAndOnStartsClean(t *testing.T) {
@@ -471,6 +478,9 @@ func TestStatus_NotReady(t *testing.T) {
 	})
 	assert.False(t, st.Ready)
 	assert.Equal(t, "exceeded quota", st.App.Error)
+
+	st = ready(func(w *world) { w.files["devbox:"+boxError] = "ct dev ended: exceeded quota" })
+	assert.False(t, st.Ready, "the code is new, the manifests are not")
 
 	st = ready(func(w *world) {
 		p := pod("web-box", "devbox", "devbox")
