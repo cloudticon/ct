@@ -34,8 +34,14 @@ var diffPlan = &k8s.Plan{Objects: []k8s.PlannedObject{
 
 func runDiffProject(t *testing.T, fake *k8stest.Fake, args ...string) (stdout string, err error) {
 	t.Helper()
+	return runDiffCode(t, diffProject, args...)
+}
+
+// runDiffCode runs ct diff on a project whose main.ct is code.
+func runDiffCode(t *testing.T, code string, args ...string) (stdout string, err error) {
+	t.Helper()
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(diffProject), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(code), 0o644))
 	noColor := color.NoColor
 	color.NoColor = true
 	t.Cleanup(func() { color.NoColor = noColor })
@@ -163,6 +169,90 @@ func TestDiffCmd_EveryRejectionPointsAtRegistration(t *testing.T) {
 	assert.Equal(t, diag.CodeInvalidValue, list[1].Code)
 	assert.Equal(t, "spec.selector", list[1].Path)
 	assert.Equal(t, 3, list[1].Line)
+	assert.Empty(t, fake.ApplyCalls)
+}
+
+func missingNamespace(name string) error {
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name)
+}
+
+// threeInProd is diffProject plus a Service (main.ct:17:20): three objects in
+// the namespace of -n. Apply order is ConfigMap, Service, Deployment.
+const threeInProd = diffProject + `__ct_resources.push({ apiVersion: "v1", kind: "Service", metadata: { name: "web" }, spec: { ports: [{ port: 80 }] } });
+`
+
+func rejectThreeInProd(fake *k8stest.Fake) {
+	fake.Reject("Deployment", "web", missingNamespace("prod"))
+	fake.Reject("ConfigMap", "cfg", missingNamespace("prod"))
+	fake.Reject("Service", "web", missingNamespace("prod"))
+}
+
+func TestDiffCmd_MissingNamespaceReportedOnce(t *testing.T) {
+	fake := withFakeCluster(t)
+	rejectThreeInProd(fake)
+
+	_, err := runDiffCode(t, threeInProd)
+	require.Error(t, err)
+	assert.Equal(t, ExitCodeCluster, ExitCode(err))
+
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.Len(t, list, 1)
+	assert.Equal(t, diag.CodeNamespaceNotFound, list[0].Code)
+	assert.Equal(t, `apply failed: namespaces "prod" not found (affects 3 objects)`, list[0].Message)
+	assert.Contains(t, list[0].Hint, "--create-namespace")
+	assert.Contains(t, list[0].Resource, "ConfigMap", "the first object in apply order")
+	assert.Equal(t, "main.ct", list[0].File)
+	assert.Equal(t, 16, list[0].Line)
+}
+
+func TestDiffCmd_EachMissingNamespaceReportedOnceInPlace(t *testing.T) {
+	const code = `
+const cm = (name, namespace) => __ct_resources.push({ apiVersion: "v1", kind: "ConfigMap", metadata: { name, namespace } });
+cm("a", "ghost");
+cm("b", "prod");
+cm("c", "phantom");
+cm("d", "ghost");
+cm("e", "phantom");
+cm("f", "ghost");
+cm("g", "solo");
+`
+	fake := withFakeCluster(t)
+	for name, ns := range map[string]string{"a": "ghost", "c": "phantom", "d": "ghost", "e": "phantom", "f": "ghost", "g": "solo"} {
+		fake.Reject("ConfigMap", name, missingNamespace(ns))
+	}
+	fake.Reject("ConfigMap", "b", apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "b", nil))
+
+	_, err := runDiffCode(t, code)
+	require.Error(t, err)
+
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.Len(t, list, 4)
+	assert.Equal(t, `apply failed: namespaces "ghost" not found (affects 3 objects)`, list[0].Message)
+	assert.Equal(t, diag.CodeForbidden, list[1].Code)
+	assert.Equal(t, `apply failed: namespaces "phantom" not found (affects 2 objects)`, list[2].Message)
+	assert.Equal(t, `apply failed: namespaces "solo" not found (affects 1 object)`, list[3].Message)
+}
+
+func TestApplyDryRun_MissingNamespaceReportedOnce(t *testing.T) {
+	fake := withFakeCluster(t)
+	rejectThreeInProd(fake)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.ct"), []byte(threeInProd), 0o644))
+
+	cmd := newApplyCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"web", dir, "-n", "prod", "--dry-run"})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Equal(t, ExitCodeCluster, ExitCode(err))
+
+	var list diag.List
+	require.ErrorAs(t, err, &list)
+	require.Len(t, list, 1)
+	assert.Equal(t, `apply failed: namespaces "prod" not found (affects 3 objects)`, list[0].Message)
 	assert.Empty(t, fake.ApplyCalls)
 }
 

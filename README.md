@@ -509,7 +509,7 @@ Both take the same arguments and flags as `ct apply`, send every object to the A
 - `ct diff -o json` prints a JSON list of `{action, apiVersion, kind, namespace, name, diff}`, with `action` one of `create`, `change`, `none`, `prune`.
 - `ct apply --dry-run` prints the same lines and summary without diffs, on stderr like the rest of apply's report; `-o yaml|json` still prints the rendered objects on stdout.
 - Secret values never reach the output: every value under `data` and `stringData` (and kubectl's `last-applied-configuration` copy) shows as `***`, and a changed value as `*** (changed)`, so the diff still tells which keys are added, removed or changed.
-- Objects the API server would reject fail the command with the same diagnostics as `ct apply`, one per rejected object in a single run.
+- Objects the API server would reject fail the command with the same diagnostics as `ct apply`, one per rejected object in a single run. A missing namespace is the exception: it is one `namespace-not-found` per namespace, pointing at its first object in apply order, with the number of objects it affects (`namespaces "ghost" not found (affects 3 objects)`).
 
 ```
 $ ct diff web . -n demo --context kind-ct-test
