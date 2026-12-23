@@ -35,6 +35,7 @@ cmd/ct-devbox/       MCP server that switches `ct dev` environments on and off
 api/v1alpha1/        CtRelease API types
 deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
 deploy/devbox/       scripts of the box of ct-devbox (Dockerfile.devbox)
+internal/applyerr/   cluster errors of apply as diagnostics with a position (ct apply, ct diff, ct dev)
 internal/controller/ CtRelease reconciler, artifact store, output policy
 internal/cli/        cobra commands: init, template, check, apply, diff, delete, explain, list, dev, types, lock, vendor, render, gen, build, contract
 internal/dev/        `ct dev` runner (dev.ct config, patching, port-forward/log/sync wiring)

@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/internal/scaffold"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/k8s"
@@ -139,7 +139,7 @@ func TestRunApply_CreatesNamespaceAndAppliesRelease(t *testing.T) {
 	resolveSourceDirForApply = func(source string, noCache bool) (string, error) {
 		return "/tmp/fake-source", nil
 	}
-	renderResourcesForApply = func(dir string, opts templateOpts) ([]k8s.Resource, origins, error) {
+	renderResourcesForApply = func(dir string, opts templateOpts) ([]k8s.Resource, applyerr.Origins, error) {
 		return []k8s.Resource{
 			{
 				"apiVersion": "v1",
@@ -169,22 +169,6 @@ func TestRunApply_CreatesNamespaceAndAppliesRelease(t *testing.T) {
 	labels, ok := meta["labels"].(map[string]interface{})
 	require.True(t, ok, "release labels should be injected onto resource metadata")
 	assert.Equal(t, "my-release", labels["ct.cloudticon.com/instance"])
-}
-
-func TestApplyError_MissingNamespaceGetsHint(t *testing.T) {
-	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "ghost")
-
-	err := applyError(fmt.Errorf("applying resources: %w", notFound), nil)
-
-	var list diag.List
-	require.ErrorAs(t, err, &list)
-	assert.Equal(t, "namespace-not-found", list[0].Code)
-	assert.Contains(t, list[0].Hint, "--create-namespace")
-}
-
-func TestApplyError_OtherErrorsPassThrough(t *testing.T) {
-	err := applyError(errors.New("boom"), nil)
-	assert.EqualError(t, err, "apply failed: boom")
 }
 
 // applyProject is a project whose Deployment is registered at main.ct:3:20.
@@ -328,7 +312,7 @@ func TestApplyCmd_PassesOwnershipFlags(t *testing.T) {
 	origResolve, origRender := resolveSourceDirForApply, renderResourcesForApply
 	t.Cleanup(func() { resolveSourceDirForApply, renderResourcesForApply = origResolve, origRender })
 	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/fake-source", nil }
-	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, applyerr.Origins, error) {
 		return []k8s.Resource{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}}, nil, nil
 	}
 
@@ -339,30 +323,12 @@ func TestApplyCmd_PassesOwnershipFlags(t *testing.T) {
 	assert.Equal(t, k8s.ApplyOpts{PruneNamespaces: true, PruneCRDs: true}, fake.ApplyCalls[0].Opts)
 }
 
-func TestApplyError_NotOwnedAndFieldConflict(t *testing.T) {
-	obj := k8s.Resource{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg", "namespace": "prod"}}
-
-	err := applyError(&k8s.ObjectError{Object: obj, Err: &k8s.NotOwnedError{Owner: "other"}}, nil)
-	var list diag.List
-	require.ErrorAs(t, err, &list)
-	assert.Equal(t, diag.CodeNotOwned, list[0].Code)
-	assert.Contains(t, list[0].Message, `"other"`)
-	assert.Contains(t, list[0].Hint, "--adopt")
-
-	err = applyError(&k8s.ObjectError{Object: obj, Err: &k8s.FieldConflictError{Managers: []string{"kubectl-edit"}, Fields: []string{".data.a"}, Message: "conflict"}}, nil)
-	require.ErrorAs(t, err, &list)
-	assert.Equal(t, diag.CodeFieldConflict, list[0].Code)
-	assert.Contains(t, list[0].Message, "kubectl-edit")
-	assert.Contains(t, list[0].Path, ".data.a")
-	assert.Contains(t, list[0].Hint, "--force-conflicts")
-}
-
 func TestApplyCmd_PassesAdoptAndForceConflicts(t *testing.T) {
 	fake := withFakeCluster(t)
 	origResolve, origRender := resolveSourceDirForApply, renderResourcesForApply
 	t.Cleanup(func() { resolveSourceDirForApply, renderResourcesForApply = origResolve, origRender })
 	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/fake-source", nil }
-	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, applyerr.Origins, error) {
 		return []k8s.Resource{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}}, nil, nil
 	}
 	cmd := newApplyCmd()

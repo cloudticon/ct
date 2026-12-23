@@ -607,7 +607,7 @@ ct dev --context staging
 ct dev --delete               # remove the dev release and exit
 ```
 
-`ct dev` executes `dev.ct`, applies the resources, then starts port forwarding, log streaming, file sync and a terminal for each dev target.
+`ct dev` executes `dev.ct`, applies the resources, then starts port forwarding, log streaming, file sync and a terminal for each dev target. An object the API server rejects is reported as with `ct apply`: the diagnostic names the object, the field and the line of `main.ct` that registered it.
 
 ## IDE support
 
@@ -797,6 +797,7 @@ api/v1alpha1/        CtRelease API types
 deploy/controller/   ct-controller install manifests (CRD, RBAC, Deployment, ...)
 deploy/devbox/       scripts of the box of ct-devbox (Dockerfile.devbox)
 internal/
+  applyerr/          cluster errors of apply as diagnostics with a position (ct apply, ct diff, ct dev)
   controller/        CtRelease reconciler, artifact store and HTTP server
   cli/               commands
   dev/               ct dev runner

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/internal/output"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
@@ -106,21 +107,9 @@ func renderResources(dir string, opts templateOpts) ([]engine.Resource, error) {
 	return resources, err
 }
 
-// origins maps an object's server-side identity to the call chain in the
-// user's code that registered it, so errors found later (on apply) can still
-// point at main.ct.
-type origins map[string][]diag.Frame
-
-func (o origins) of(res engine.Resource) []diag.Frame {
-	if o == nil || res == nil {
-		return nil
-	}
-	return o[manifest.Identity(res)]
-}
-
 // renderWithOrigins is renderResources that also returns where each object
 // was registered.
-func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origins, error) {
+func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, applyerr.Origins, error) {
 	entryPoint := filepath.Join(dir, "main.ct")
 	if _, err := os.Stat(entryPoint); os.IsNotExist(err) {
 		return nil, nil, fmt.Errorf("entry point not found: %s", entryPoint)
@@ -198,12 +187,7 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 		return nil, nil, problems
 	}
 	resources := result.Resources
-	where := make(origins, len(resources))
-	for i, res := range resources {
-		if o := result.Origin(i); o != nil {
-			where[manifest.Identity(res)] = o
-		}
-	}
+	where := applyerr.NewOrigins(result)
 	manifest.SortForApply(resources)
 	return resources, where, nil
 }

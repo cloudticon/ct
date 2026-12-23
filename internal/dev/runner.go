@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/pkg/cache"
+	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
 	"github.com/cloudticon/ct/pkg/k8s"
 	"github.com/cloudticon/ct/pkg/lock"
@@ -478,7 +480,7 @@ func Run(ctx context.Context, opts RunOpts) error {
 		return err
 	}
 
-	resources, err := renderMainResources(normalizedOpts.Dir, devResult.Namespace, normalizedOpts.ReleaseName, devResult.Values)
+	resources, where, err := renderMainResources(normalizedOpts.Dir, devResult.Namespace, normalizedOpts.ReleaseName, devResult.Values)
 	if err != nil {
 		return err
 	}
@@ -501,7 +503,7 @@ func Run(ctx context.Context, opts RunOpts) error {
 	}
 
 	if err := cluster.ApplyRelease(ctx, devResult.Namespace, normalizedOpts.ReleaseName, resources, devApplyOpts); err != nil {
-		return fmt.Errorf("applying resources: %w", err)
+		return devApplyError(err, where)
 	}
 
 	if err := startDevFeatures(ctx, cluster, devResult.Namespace, targets, normalizedOpts.Stdout); err != nil {
@@ -509,6 +511,21 @@ func Run(ctx context.Context, opts RunOpts) error {
 	}
 
 	return nil
+}
+
+// devApplyError turns an apply rejection into the same diagnostics as ct
+// apply, with a ct dev hint for objects another release owns.
+func devApplyError(err error, where applyerr.Origins) error {
+	list, ok := applyerr.Map(err, where).(diag.List)
+	if !ok {
+		return fmt.Errorf("applying resources: %w", err)
+	}
+	for i := range list {
+		if list[i].Code == diag.CodeNotOwned {
+			list[i].Hint = "the object belongs to another release (e.g. one installed with ct apply); give the dev release that name with --name, or `ct delete` the other release first"
+		}
+	}
+	return list
 }
 
 // cancellablePrompt makes a blocking prompt give up when ctx is cancelled
@@ -639,29 +656,30 @@ func bundleEntry(dir, fileName string) (string, error) {
 	return jsCode, nil
 }
 
-func renderMainResources(dir, namespace, releaseName string, overlayValues map[string]interface{}) ([]engine.Resource, error) {
+func renderMainResources(dir, namespace, releaseName string, overlayValues map[string]interface{}) ([]engine.Resource, applyerr.Origins, error) {
 	mainCode, err := bundleEntry(dir, "main.ct")
 	if err != nil {
-		return nil, fmt.Errorf("bundling main.ct: %w", err)
+		return nil, nil, fmt.Errorf("bundling main.ct: %w", err)
 	}
 
 	baseValues, err := loadBaseValues(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	mergedValues := DeepMergeValues(baseValues, overlayValues)
-	resources, err := engine.Execute(engine.ExecuteOpts{
+	result, err := engine.Render(engine.ExecuteOpts{
 		JSCode:      mainCode,
 		Values:      mergedValues,
 		Namespace:   namespace,
 		ReleaseName: releaseName, // Release.name, as with ct template/apply
+		SourceDir:   dir,         // positions relative to the project, as with ct apply
 	})
 	if err != nil {
-		return nil, fmt.Errorf("executing main.ct: %w", err)
+		return nil, nil, fmt.Errorf("executing main.ct: %w", err)
 	}
 
-	return resources, nil
+	return result.Resources, applyerr.NewOrigins(result), nil
 }
 
 func loadBaseValues(dir string) (map[string]interface{}, error) {
