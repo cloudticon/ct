@@ -67,7 +67,7 @@ func init() {
 
 func addRenderFlags(cmd *cobra.Command, opts *templateOpts) {
 	cmd.Flags().BoolVar(&opts.validate, "validate", true, "check rendered objects against the Kubernetes API schema before output")
-	cmd.Flags().StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "values file (JSON or YAML); repeat to deep-merge files left to right; replaces auto-detected values.json/values.yaml")
+	cmd.Flags().StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "values file (JSON or YAML) layered on the project's values.json/values.yaml/values.yml; repeat to deep-merge files left to right")
 	cmd.Flags().StringArrayVar(&opts.setValues, "set", nil, "override a value (e.g. --set replicas=5, --set 'annotations.a\\.b/c=x'); numbers, true/false and null are typed")
 	cmd.Flags().StringArrayVar(&opts.setStringValues, "set-string", nil, "override a value, always as a string (e.g. --set-string image.tag=1.10)")
 	cmd.Flags().BoolVar(&opts.locked, "locked", false, "fail unless ct.lock pins exactly the imported packages and was written by this ct version")

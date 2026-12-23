@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cloudticon/ct/internal/scaffold"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -89,6 +90,15 @@ func TestTemplateCmd_NoCacheFlagDefault(t *testing.T) {
 	noCache, err := cmd.Flags().GetBool("no-cache")
 	require.NoError(t, err)
 	assert.False(t, noCache)
+}
+
+func TestRenderCmds_ValuesFlagSaysFilesAreLayeredOnBase(t *testing.T) {
+	for _, cmd := range []*cobra.Command{newTemplateCmd(), newCheckCmd(), newApplyCmd(), newDiffCmd()} {
+		flag := cmd.Flags().Lookup("values")
+		require.NotNil(t, flag, cmd.Name())
+		assert.Contains(t, flag.Usage, "layered on the project's", cmd.Name())
+		assert.NotContains(t, flag.Usage, "replaces", cmd.Name())
+	}
 }
 
 func TestCheckValuesFilesExist_HintListsProjectFiles(t *testing.T) {
