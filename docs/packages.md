@@ -5,7 +5,7 @@ A ct package is a directory with a `main.ct`. It can import other packages by UR
 ## Imports and the package cache
 
 ```ts
-import { webApp } from "github.com/cloudticon/k8s-factories@master";
+import { app } from "github.com/cloudticon/k8s-factories@master";
 import { configMap } from "github.com/cloudticon/k8s@v1.4.0";
 import { preset } from "git.example.com/group/team/lib@v2/presets/ha"; // sub-path inside the repository
 import { helper } from "./lib/helper.ts";                              // a file of this package
