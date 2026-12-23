@@ -68,7 +68,7 @@ const factoryHelper = `export const factory = (def: any, fn: any) =>
 func TestInspectPackage_KindsAndDefinitions(t *testing.T) {
 	info, cacheDir, err := inspectFiles(t, "https://github.com/o/r@release/1", map[string]string{
 		"github.com/o/r@release%2F1/index.ct": `export { app, frozen, type T } from "./app.ct";
-export * from "./more.ct";
+export * from "./more.ct"; export * from "./unsure.ct"; export * from "./changed.ct";
 export * as ns from "./ns.ct";
 export { default as data } from "./data.json";
 export { other as alias } from "github.com/o/dep@v1";
@@ -109,6 +109,49 @@ export function fn() {}
 export const a = () => 1;
 export const nested = { deep: { f: a } };
 `,
+		// What a call or a computed key puts in an object is not known.
+		"github.com/o/r@release%2F1/unsure.ct": `const old = () => 1;
+const mk = (): any => ({ web: () => 2 });
+export const viaCall = { web: old, ...mk() };
+export const viaKey = { web: old, ["web"]: () => 3 };
+const partly = { web: old, ...mk() };
+export const viaNested = { web: old, ...partly };
+export const viaNestedKey = { web: old, ...{ ["web"]: () => 3 } };
+export const known = { ...mk(), ["x"]: 1, web: old };
+export const knownNested = { ...mk(), ...known };
+`,
+		// Neither is what is in an object that changes after its declaration.
+		"github.com/o/r@release%2F1/changed.ct": `const first = () => 1;
+const base: any = { x: first };
+base.x = () => 5;
+export const spread = { ...base };
+export const held = { base };
+export const merged = { x: first };
+Object.assign(merged, { x: () => 6 });
+export const tree = { leaf: { x: first }, web: first };
+tree.leaf.x = () => 7;
+export const passed = { x: first };
+((o: any) => { o.x = () => 8; })(passed);
+export let swapped = { x: first };
+swapped = { x: () => 9 };
+const gone: any = { x: () => 10 };
+delete gone.x;
+export const afterDelete = { x: first, ...gone };
+export const unpacked = { x: first };
+[unpacked.x] = [() => 11];
+export const inFunction = { x: first };
+(() => { if (first) inFunction["x"] = () => 12; })();
+export const looped = { x: first };
+for (looped.x of [() => 13]) {}
+export const read = { x: first };
+Object.keys(read);
+export const inner = { leaf: { x: first }, web: first };
+Object.assign(inner.leaf, { x: () => 14 });
+export const initial = { x: first };
+export let current = initial;
+export const setCurrent = (o: any) => { current = o; };
+export const holder = { current };
+`,
 		"github.com/o/r@release%2F1/data.json": `{"a": 1}`,
 		"github.com/o/dep@v1/index.ct":         "// a dependency\nexport function other() {}\n",
 	})
@@ -142,6 +185,59 @@ export const nested = { deep: { f: a } };
 		"p constant":                r + "more.ct:6",
 		"q constant":                r + "more.ct:6",
 		"web function":              r + "more.ct:2",
+		// Not certain: the object.
+		"viaCall object":            r + "unsure.ct:3",
+		"viaCall.web function":      r + "unsure.ct:3",
+		"viaKey object":             r + "unsure.ct:4",
+		"viaKey.web function":       r + "unsure.ct:4",
+		"viaNested object":          r + "unsure.ct:6",
+		"viaNested.web function":    r + "unsure.ct:6",
+		"viaNestedKey object":       r + "unsure.ct:7",
+		"viaNestedKey.web function": r + "unsure.ct:7",
+		"known object":              r + "unsure.ct:8",
+		"known.web function":        r + "unsure.ct:1",
+		"known.x constant":          r + "unsure.ct:8",
+		"knownNested object":        r + "unsure.ct:9",
+		"knownNested.web function":  r + "unsure.ct:1",
+		"knownNested.x constant":    r + "unsure.ct:9",
+		// Changed after the declaration: the object.
+		"spread object":             r + "changed.ct:4",
+		"spread.x function":         r + "changed.ct:4",
+		"held object":               r + "changed.ct:5",
+		"held.base object":          r + "changed.ct:2",
+		"held.base.x function":      r + "changed.ct:2",
+		"merged object":             r + "changed.ct:6",
+		"merged.x function":         r + "changed.ct:6",
+		"tree object":               r + "changed.ct:8",
+		"tree.leaf object":          r + "changed.ct:8",
+		"tree.leaf.x function":      r + "changed.ct:8",
+		"tree.web function":         r + "changed.ct:1",
+		"passed object":             r + "changed.ct:10",
+		"passed.x function":         r + "changed.ct:10",
+		"swapped object":            r + "changed.ct:12",
+		"swapped.x function":        r + "changed.ct:12",
+		"afterDelete object":        r + "changed.ct:16",
+		"afterDelete.x function":    r + "changed.ct:16",
+		"unpacked object":           r + "changed.ct:17",
+		"unpacked.x function":       r + "changed.ct:17",
+		"inFunction object":         r + "changed.ct:19",
+		"inFunction.x function":     r + "changed.ct:19",
+		"looped object":             r + "changed.ct:21",
+		"looped.x function":         r + "changed.ct:21",
+		"read object":               r + "changed.ct:23",
+		"read.x function":           r + "changed.ct:1",
+		"inner object":              r + "changed.ct:25",
+		"inner.leaf object":         r + "changed.ct:25",
+		"inner.leaf.x function":     r + "changed.ct:25",
+		"inner.web function":        r + "changed.ct:1",
+		"initial object":            r + "changed.ct:27",
+		"initial.x function":        r + "changed.ct:1", // current changes, not this
+		"current object":            r + "changed.ct:28",
+		"current.x function":        r + "changed.ct:28",
+		"setCurrent function":       r + "changed.ct:29",
+		"holder object":             r + "changed.ct:30",
+		"holder.current object":     r + "changed.ct:28",
+		"holder.current.x function": r + "changed.ct:28",
 	}, places(t, info.Exports, cacheDir, nil))
 }
 

@@ -142,6 +142,7 @@ func TestExplainPackage_WrongUse(t *testing.T) {
 	}{
 		"kind with an export":      {[]string{"Pod", "spec"}, `"Pod" is not a package address`},
 		"package with api version": {[]string{"github.com/o/r@v1", "--api-version", "v1"}, "--api-version is for Kubernetes kinds"},
+		"empty export":             {[]string{"github.com/o/r@v1", ""}, "the export name is empty"},
 		"incomplete address":       {[]string{"github.com/o"}, "invalid package URL"},
 	} {
 		t.Run(name, func(t *testing.T) {

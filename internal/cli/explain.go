@@ -57,7 +57,9 @@ func runExplain(cmd *cobra.Command, args []string, opts explainOpts) error {
 		}
 		export := ""
 		if len(args) == 2 {
-			export = args[1]
+			if export = args[1]; export == "" {
+				return usageError(cmd, errors.New("the export name is empty; leave it out to list the exports"))
+			}
 		}
 		return runExplainPackage(cmd, args[0], export, format == "json")
 	}

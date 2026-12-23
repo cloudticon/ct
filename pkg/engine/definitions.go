@@ -4,11 +4,11 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/dop251/goja/ast"
 	"github.com/dop251/goja/file"
-	"github.com/dop251/goja/unistring"
 )
 
 // definitions finds where the exports of a package are defined, from the
@@ -29,6 +29,10 @@ import (
 // its file and the source map its line. A line is reported only when both
 // name the same file: esbuild leaves some code (the *_exports objects, JSON)
 // unmapped, and the source map then answers with its neighbour.
+//
+// A member gets a line of its own only when it is certain which property it
+// is; one that a call, a computed key or a later change may have put there is
+// placed at its object.
 type definitions struct {
 	js     string
 	base   int
@@ -41,6 +45,10 @@ type definitions struct {
 	namespaces map[string]map[string]string
 	// entry is the namespace of the package itself.
 	entry string
+	// changed are the object literals whose properties are not certain.
+	changed map[*ast.ObjectLiteral]bool
+	// reassigned are the names that may not hold the value they start with.
+	reassigned map[string]bool
 }
 
 // declaration is a top-level name of the bundle.
@@ -55,17 +63,20 @@ func newDefinitions(prg *ast.Program, js, dir string, inputs []string) *definiti
 	d := &definitions{
 		js: js, base: prg.File.Base(), src: prg.File, dir: dir, inputs: map[string]bool{},
 		decls: map[string]declaration{}, namespaces: map[string]map[string]string{},
+		changed: map[*ast.ObjectLiteral]bool{}, reassigned: map[string]bool{},
 	}
 	for _, in := range inputs {
 		d.inputs[in] = true
 	}
 	module := ""
-	for _, stmt := range bundleBody(prg) {
+	body := bundleBody(prg)
+	for _, stmt := range body {
 		if m := d.moduleComment(stmt.Idx0()); m != "" {
 			module = m
 		}
 		d.read(stmt, module)
 	}
+	d.findChanged(body)
 	return d
 }
 
@@ -190,7 +201,8 @@ func (d *definitions) readNamespace(call *ast.CallExpression) {
 		if !ok {
 			continue
 		}
-		key, _ := propertyKey(keyed)
+		key, _, _ := propertyKey(keyed)
+		exports[key] = "" // known, until its declaration is found
 		getter, ok := keyed.Value.(*ast.ArrowFunctionLiteral)
 		if !ok {
 			continue
@@ -205,27 +217,27 @@ func (d *definitions) readNamespace(call *ast.CallExpression) {
 }
 
 // propertyKey returns the name of a property of an object literal and where
-// it stands; "" for spreads and computed keys.
-func propertyKey(p ast.Property) (string, file.Idx) {
+// it stands; ok is false when the name is not known: for spreads, computed keys
+// and numbers like 1e3, whose name is not how they are written.
+func propertyKey(p ast.Property) (name string, idx file.Idx, ok bool) {
 	switch p := p.(type) {
 	case *ast.PropertyShort:
-		return p.Name.Name.String(), p.Name.Idx
+		return p.Name.Name.String(), p.Name.Idx, true
 	case *ast.PropertyKeyed:
 		if p.Computed {
-			return "", 0
+			return "", 0, false
 		}
-		var name unistring.String
 		switch k := p.Key.(type) {
 		case *ast.StringLiteral:
-			name = k.Value
+			return k.Value.String(), k.Idx, true
 		case *ast.Identifier:
-			name = k.Name
+			return k.Name.String(), k.Idx, true
 		case *ast.NumberLiteral:
-			return k.Literal, k.Idx
+			n, err := strconv.Atoi(k.Literal)
+			return k.Literal, k.Idx, err == nil && strconv.Itoa(n) == k.Literal
 		}
-		return name.String(), p.Key.Idx0()
 	}
-	return "", 0
+	return "", 0, false
 }
 
 // place is a position in the sources. Line is 0 when only the file is known.
@@ -264,12 +276,16 @@ func (d *definitions) locateLocal(e *PackageExport, local string, fallback place
 		}
 		return
 	}
-	d.locateValue(e, decl.value, decl.file, d.place(decl.idx, decl.file))
+	value := decl.value
+	if d.reassigned[local] {
+		value = nil
+	}
+	d.locateValue(e, value, decl.file, d.place(decl.idx, decl.file))
 }
 
 // locateValue places an export at `at` and its members where the object
-// literal it is made of defines them; a member that is not found there is
-// placed at the object.
+// literal it is made of defines them; a member that is not certain to come
+// from there is placed at the object.
 func (d *definitions) locateValue(e *PackageExport, value ast.Expression, module string, at place) {
 	e.File, e.Line = at.file, at.line
 	for i := range e.Members {
@@ -293,13 +309,20 @@ func (d *definitions) locateMember(m *PackageExport, key string, value ast.Expre
 		for i := len(object.Value) - 1; i >= 0; i-- {
 			prop := object.Value[i]
 			if spread, ok := prop.(*ast.SpreadElement); ok {
-				if d.hasKey(spread.Expression, key, depth+1) {
+				has, certain := d.hasKey(spread.Expression, key, depth+1)
+				if !certain {
+					break
+				}
+				if has {
 					d.locateMember(m, key, spread.Expression, module, fallback, depth+1)
 					return
 				}
 				continue
 			}
-			name, idx := propertyKey(prop)
+			name, idx, ok := propertyKey(prop)
+			if !ok {
+				break
+			}
 			if name != key {
 				continue
 			}
@@ -325,30 +348,45 @@ func (d *definitions) locateMember(m *PackageExport, key string, value ast.Expre
 	d.locateValue(m, nil, module, fallback)
 }
 
-// hasKey reports whether value is known to be an object with key.
-func (d *definitions) hasKey(value ast.Expression, key string, depth int) bool {
+// hasKey reports whether value is an object with key, when that is certain.
+func (d *definitions) hasKey(value ast.Expression, key string, depth int) (has, certain bool) {
 	object, _, names := d.objectLiteral(value, "")
-	if _, ok := names[key]; ok {
-		return true
+	if names != nil {
+		_, has = names[key]
+		return has, true
 	}
 	if object == nil || depth >= maxAliases {
-		return false
+		return false, false
 	}
-	for _, p := range object.Value {
-		if spread, ok := p.(*ast.SpreadElement); ok {
-			if d.hasKey(spread.Expression, key, depth+1) {
-				return true
+	// From the last property, as in locateMember.
+	for i := len(object.Value) - 1; i >= 0; i-- {
+		if spread, ok := object.Value[i].(*ast.SpreadElement); ok {
+			if has, certain = d.hasKey(spread.Expression, key, depth+1); has || !certain {
+				return has, certain
 			}
-		} else if name, _ := propertyKey(p); name == key {
-			return true
+			continue
+		}
+		name, _, ok := propertyKey(object.Value[i])
+		if !ok || name == key {
+			return ok, ok
 		}
 	}
-	return false
+	return false, true
 }
 
-// objectLiteral follows top-level names from value to an object literal, with
-// the module it is in, or to a namespace.
+// objectLiteral is resolve without the names and literals that change later.
 func (d *definitions) objectLiteral(value ast.Expression, module string) (*ast.ObjectLiteral, string, map[string]string) {
+	object, module, names := d.resolve(value, module, true)
+	if d.changed[object] {
+		return nil, "", nil
+	}
+	return object, module, names
+}
+
+// resolve follows top-level names from value to an object literal, with
+// the module it is in, or to a namespace; with certain, not through names that
+// are assigned again.
+func (d *definitions) resolve(value ast.Expression, module string, certain bool) (*ast.ObjectLiteral, string, map[string]string) {
 	for range maxAliases {
 		switch v := value.(type) {
 		case *ast.ObjectLiteral:
@@ -358,7 +396,7 @@ func (d *definitions) objectLiteral(value ast.Expression, module string) (*ast.O
 				return nil, "", names
 			}
 			decl, ok := d.decls[v.Name.String()]
-			if !ok {
+			if !ok || certain && d.reassigned[v.Name.String()] {
 				return nil, "", nil
 			}
 			value, module = decl.value, decl.file
