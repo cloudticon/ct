@@ -349,21 +349,30 @@ func dirSize(dir string) int64 {
 	return total
 }
 
-// cloneFailureReason turns git's multi-line output (which names temporary
-// directories) into a one-line cause: no such repository, no such version or
-// no access.
+// cloneFailureReason is GitFailureReason for a package of the cache.
 func cloneFailureReason(ref *PackageRef, dir, out string, err error) string {
+	return GitFailureReason(ref.Host, ref.GitRef(), dir, out, err)
+}
+
+// GitFailureReason turns git's multi-line output (which names temporary
+// directories) into a one-line cause: unreachable host, no such repository,
+// no such version or no access. host and version are the ones git was asked
+// for; dir is the directory git wrote to, "" when it wrote to none.
+func GitFailureReason(host, version, dir, out string, err error) string {
 	low := strings.ToLower(out)
 	switch {
 	case strings.Contains(low, "remote branch") && strings.Contains(low, "not found"):
-		return fmt.Sprintf("version %q not found: the repository exists but has no tag or branch with that name", ref.GitRef())
-	case strings.Contains(low, "could not resolve host"):
-		return fmt.Sprintf("host %s is unreachable", ref.Host)
+		return VersionNotFoundReason(version)
+	case strings.Contains(low, "could not resolve host"),
+		strings.Contains(low, "ssh: connect to host"):
+		return fmt.Sprintf("host %s is unreachable", host)
 	case strings.Contains(low, "authentication failed"),
 		strings.Contains(low, "could not read username"),
 		strings.Contains(low, "permission denied"),
 		strings.Contains(low, "access denied"),
-		strings.Contains(low, "error: 403"):
+		strings.Contains(low, "error: 403"),
+		strings.Contains(low, "does not appear to be a git repository"),
+		strings.Contains(low, "could not read from remote repository"):
 		return "repository not found or access denied (check the name; private repositories need git credentials for https, e.g. `gh auth setup-git`)"
 	case strings.Contains(low, "not found"), strings.Contains(low, "does not exist"):
 		return "repository not found (check the owner and repository name)"
@@ -377,8 +386,19 @@ func cloneFailureReason(ref *PackageRef, dir, out string, err error) string {
 	if last == "" {
 		last = err.Error()
 	}
-	last = strings.ReplaceAll(last, dir, "the cache")
+	if dir != "" {
+		last = strings.ReplaceAll(last, dir, "the cache")
+	}
 	return strings.Join(strings.Fields(last), " ")
+}
+
+// VersionNotFoundReason is the cause reported when a repository has no tag or
+// branch named version; "" stands for the default branch.
+func VersionNotFoundReason(version string) string {
+	if version == "" {
+		return "default branch not found: the repository exists but has no commits on it"
+	}
+	return fmt.Sprintf("version %q not found: the repository exists but has no tag or branch with that name", version)
 }
 
 func dirHasFiles(dir string) bool {
