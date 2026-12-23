@@ -91,6 +91,47 @@ func Execute(opts ExecuteOpts) ([]Resource, error) {
 // A duplicate-resource error comes with a non-nil Result so that the caller
 // can still validate the objects; every other error returns a nil Result.
 func Render(opts ExecuteOpts) (*Result, error) {
+	run, err := runBundle(opts)
+	if err != nil {
+		return nil, err
+	}
+	defer run.stop()
+
+	resources, err := extractResources(run.vm)
+	var abort renderAbort
+	if errors.As(err, &abort) {
+		return nil, runtimeDiagnostics(abort.err, opts.SourceDir)
+	}
+	if err != nil {
+		return nil, diag.Errorf(diag.CodeInvalidResource, "%v", err)
+	}
+
+	result := &Result{Resources: resources, Schemas: run.schemas}
+	if len(*run.origins) == len(resources) {
+		result.Origins = *run.origins
+	}
+
+	manifest.Normalize(resources, opts.Namespace)
+	if err := checkDuplicates(result); err != nil {
+		// The result is returned alongside the error so callers can run
+		// further checks and report every problem in one pass.
+		return result, err
+	}
+	return result, nil
+}
+
+// bundleRun is a bundle that ran to its end in vm. The time and memory limits
+// stay on, for code that reads the results in the VM, until stop.
+type bundleRun struct {
+	vm      *goja.Runtime
+	origins *[][]diag.Frame
+	schemas schemaRegistry
+	stop    func()
+}
+
+// runBundle runs opts.JSCode with the globals and the limits of a render.
+// Errors are diag.List values with .ct positions.
+func runBundle(opts ExecuteOpts) (*bundleRun, error) {
 	vm := goja.New()
 	// Endless recursion fails fast with a RangeError and a short stack
 	// instead of growing until the timeout.
@@ -112,42 +153,26 @@ func Render(opts ExecuteOpts) (*Result, error) {
 	if timeout == 0 {
 		timeout = DefaultTimeout
 	}
+	stopTimer := func() {}
 	if timeout > 0 {
 		timer := time.AfterFunc(timeout, func() { vm.Interrupt(timeout) })
-		defer timer.Stop()
+		stopTimer = func() { timer.Stop() }
 	}
 	memLimit := opts.MemoryLimit
 	if memLimit == 0 {
 		memLimit = DefaultMemoryLimit
 	}
 	stopWatch := watchMemory(vm, memLimit)
-	defer stopWatch()
+	stop := func() {
+		stopWatch()
+		stopTimer()
+	}
 
 	if _, err := vm.RunProgram(prg); err != nil {
+		stop()
 		return nil, runtimeDiagnostics(err, opts.SourceDir)
 	}
-
-	resources, err := extractResources(vm)
-	var abort renderAbort
-	if errors.As(err, &abort) {
-		return nil, runtimeDiagnostics(abort.err, opts.SourceDir)
-	}
-	if err != nil {
-		return nil, diag.Errorf(diag.CodeInvalidResource, "%v", err)
-	}
-
-	result := &Result{Resources: resources, Schemas: schemas}
-	if len(*origins) == len(resources) {
-		result.Origins = *origins
-	}
-
-	manifest.Normalize(resources, opts.Namespace)
-	if err := checkDuplicates(result); err != nil {
-		// The result is returned alongside the error so callers can run
-		// further checks and report every problem in one pass.
-		return result, err
-	}
-	return result, nil
+	return &bundleRun{vm: vm, origins: origins, schemas: schemas, stop: stop}, nil
 }
 
 const (
@@ -261,7 +286,7 @@ func sourceFrames(stack []goja.StackFrame, sourceDir string) []diag.Frame {
 	var frames []diag.Frame
 	for _, f := range stack {
 		pos := f.Position()
-		if pos.Filename == "" || pos.Filename == bundleName || pos.Line == 0 {
+		if pos.Filename == "" || pos.Filename == bundleName || pos.Filename == mappedPackageEntry || pos.Line == 0 {
 			continue
 		}
 		fn := f.FuncName()
