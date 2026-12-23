@@ -30,9 +30,10 @@ import (
 // name the same file: esbuild leaves some code (the *_exports objects, JSON)
 // unmapped, and the source map then answers with its neighbour.
 //
-// A member gets a line of its own only when it is certain which property it
-// is; one that a call, a computed key or a later change may have put there is
-// placed at its object.
+// A member is placed at the property that declares it in the object literal, or
+// at the object when a later spread or computed key of the literal may have
+// put it there. What the code does to the object afterwards is not followed: a
+// member it replaces still leads to the declaration.
 type definitions struct {
 	js     string
 	base   int
@@ -45,10 +46,6 @@ type definitions struct {
 	namespaces map[string]map[string]string
 	// entry is the namespace of the package itself.
 	entry string
-	// changed are the object literals whose properties are not certain.
-	changed map[*ast.ObjectLiteral]bool
-	// reassigned are the names that may not hold the value they start with.
-	reassigned map[string]bool
 }
 
 // declaration is a top-level name of the bundle.
@@ -63,20 +60,17 @@ func newDefinitions(prg *ast.Program, js, dir string, inputs []string) *definiti
 	d := &definitions{
 		js: js, base: prg.File.Base(), src: prg.File, dir: dir, inputs: map[string]bool{},
 		decls: map[string]declaration{}, namespaces: map[string]map[string]string{},
-		changed: map[*ast.ObjectLiteral]bool{}, reassigned: map[string]bool{},
 	}
 	for _, in := range inputs {
 		d.inputs[in] = true
 	}
 	module := ""
-	body := bundleBody(prg)
-	for _, stmt := range body {
+	for _, stmt := range bundleBody(prg) {
 		if m := d.moduleComment(stmt.Idx0()); m != "" {
 			module = m
 		}
 		d.read(stmt, module)
 	}
-	d.findChanged(body)
 	return d
 }
 
@@ -276,16 +270,12 @@ func (d *definitions) locateLocal(e *PackageExport, local string, fallback place
 		}
 		return
 	}
-	value := decl.value
-	if d.reassigned[local] {
-		value = nil
-	}
-	d.locateValue(e, value, decl.file, d.place(decl.idx, decl.file))
+	d.locateValue(e, decl.value, decl.file, d.place(decl.idx, decl.file))
 }
 
 // locateValue places an export at `at` and its members where the object
-// literal it is made of defines them; a member that is not certain to come
-// from there is placed at the object.
+// literal it is made of declares them; a member whose property in the literal
+// is not certain is placed at the object.
 func (d *definitions) locateValue(e *PackageExport, value ast.Expression, module string, at place) {
 	e.File, e.Line = at.file, at.line
 	for i := range e.Members {
@@ -348,7 +338,8 @@ func (d *definitions) locateMember(m *PackageExport, key string, value ast.Expre
 	d.locateValue(m, nil, module, fallback)
 }
 
-// hasKey reports whether value is an object with key, when that is certain.
+// hasKey reports whether value is declared as an object with key, when its
+// literal makes that certain.
 func (d *definitions) hasKey(value ast.Expression, key string, depth int) (has, certain bool) {
 	object, _, names := d.objectLiteral(value, "")
 	if names != nil {
@@ -374,19 +365,9 @@ func (d *definitions) hasKey(value ast.Expression, key string, depth int) (has, 
 	return false, true
 }
 
-// objectLiteral is resolve without the names and literals that change later.
+// objectLiteral follows top-level names from value to an object literal, with
+// the module it is in, or to a namespace.
 func (d *definitions) objectLiteral(value ast.Expression, module string) (*ast.ObjectLiteral, string, map[string]string) {
-	object, module, names := d.resolve(value, module, true)
-	if d.changed[object] {
-		return nil, "", nil
-	}
-	return object, module, names
-}
-
-// resolve follows top-level names from value to an object literal, with
-// the module it is in, or to a namespace; with certain, not through names that
-// are assigned again.
-func (d *definitions) resolve(value ast.Expression, module string, certain bool) (*ast.ObjectLiteral, string, map[string]string) {
 	for range maxAliases {
 		switch v := value.(type) {
 		case *ast.ObjectLiteral:
@@ -396,7 +377,7 @@ func (d *definitions) resolve(value ast.Expression, module string, certain bool)
 				return nil, "", names
 			}
 			decl, ok := d.decls[v.Name.String()]
-			if !ok || certain && d.reassigned[v.Name.String()] {
+			if !ok {
 				return nil, "", nil
 			}
 			value, module = decl.value, decl.file

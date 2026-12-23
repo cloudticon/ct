@@ -68,7 +68,7 @@ const factoryHelper = `export const factory = (def: any, fn: any) =>
 func TestInspectPackage_KindsAndDefinitions(t *testing.T) {
 	info, cacheDir, err := inspectFiles(t, "https://github.com/o/r@release/1", map[string]string{
 		"github.com/o/r@release%2F1/index.ct": `export { app, frozen, type T } from "./app.ct";
-export * from "./more.ct"; export * from "./unsure.ct"; export * from "./changed.ct";
+export * from "./more.ct"; export * from "./unsure.ct";
 export * as ns from "./ns.ct";
 export { default as data } from "./data.json";
 export { other as alias } from "github.com/o/dep@v1";
@@ -119,38 +119,8 @@ export const viaNested = { web: old, ...partly };
 export const viaNestedKey = { web: old, ...{ ["web"]: () => 3 } };
 export const known = { ...mk(), ["x"]: 1, web: old };
 export const knownNested = { ...mk(), ...known };
-`,
-		// Neither is what is in an object that changes after its declaration.
-		"github.com/o/r@release%2F1/changed.ct": `const first = () => 1;
-const base: any = { x: first };
-base.x = () => 5;
-export const spread = { ...base };
-export const held = { base };
-export const merged = { x: first };
-Object.assign(merged, { x: () => 6 });
-export const tree = { leaf: { x: first }, web: first };
-tree.leaf.x = () => 7;
-export const passed = { x: first };
-((o: any) => { o.x = () => 8; })(passed);
-export let swapped = { x: first };
-swapped = { x: () => 9 };
-const gone: any = { x: () => 10 };
-delete gone.x;
-export const afterDelete = { x: first, ...gone };
-export const unpacked = { x: first };
-[unpacked.x] = [() => 11];
-export const inFunction = { x: first };
-(() => { if (first) inFunction["x"] = () => 12; })();
-export const looped = { x: first };
-for (looped.x of [() => 13]) {}
-export const read = { x: first };
-Object.keys(read);
-export const inner = { leaf: { x: first }, web: first };
-Object.assign(inner.leaf, { x: () => 14 });
-export const initial = { x: first };
-export let current = initial;
-export const setCurrent = (o: any) => { current = o; };
-export const holder = { current };
+export const later: any = { web: old };
+later.web = () => 4;
 `,
 		"github.com/o/r@release%2F1/data.json": `{"a": 1}`,
 		"github.com/o/dep@v1/index.ct":         "// a dependency\nexport function other() {}\n",
@@ -200,44 +170,8 @@ export const holder = { current };
 		"knownNested object":        r + "unsure.ct:9",
 		"knownNested.web function":  r + "unsure.ct:1",
 		"knownNested.x constant":    r + "unsure.ct:9",
-		// Changed after the declaration: the object.
-		"spread object":             r + "changed.ct:4",
-		"spread.x function":         r + "changed.ct:4",
-		"held object":               r + "changed.ct:5",
-		"held.base object":          r + "changed.ct:2",
-		"held.base.x function":      r + "changed.ct:2",
-		"merged object":             r + "changed.ct:6",
-		"merged.x function":         r + "changed.ct:6",
-		"tree object":               r + "changed.ct:8",
-		"tree.leaf object":          r + "changed.ct:8",
-		"tree.leaf.x function":      r + "changed.ct:8",
-		"tree.web function":         r + "changed.ct:1",
-		"passed object":             r + "changed.ct:10",
-		"passed.x function":         r + "changed.ct:10",
-		"swapped object":            r + "changed.ct:12",
-		"swapped.x function":        r + "changed.ct:12",
-		"afterDelete object":        r + "changed.ct:16",
-		"afterDelete.x function":    r + "changed.ct:16",
-		"unpacked object":           r + "changed.ct:17",
-		"unpacked.x function":       r + "changed.ct:17",
-		"inFunction object":         r + "changed.ct:19",
-		"inFunction.x function":     r + "changed.ct:19",
-		"looped object":             r + "changed.ct:21",
-		"looped.x function":         r + "changed.ct:21",
-		"read object":               r + "changed.ct:23",
-		"read.x function":           r + "changed.ct:1",
-		"inner object":              r + "changed.ct:25",
-		"inner.leaf object":         r + "changed.ct:25",
-		"inner.leaf.x function":     r + "changed.ct:25",
-		"inner.web function":        r + "changed.ct:1",
-		"initial object":            r + "changed.ct:27",
-		"initial.x function":        r + "changed.ct:1", // current changes, not this
-		"current object":            r + "changed.ct:28",
-		"current.x function":        r + "changed.ct:28",
-		"setCurrent function":       r + "changed.ct:29",
-		"holder object":             r + "changed.ct:30",
-		"holder.current object":     r + "changed.ct:28",
-		"holder.current.x function": r + "changed.ct:28",
+		"later object":              r + "unsure.ct:10",
+		"later.web function":        r + "unsure.ct:1", // as declared, not as replaced
 	}, places(t, info.Exports, cacheDir, nil))
 }
 
@@ -356,6 +290,79 @@ func TestInspectPackage_CyclesEnd(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, ExportConstant, info.Find("a.self").Kind)
+
+	for _, tc := range []struct {
+		name, index, b string
+		want           map[string]string
+	}{
+		{
+			name: "namespace in itself",
+			index: `import * as me from "./index.ct";
+export const web = () => 1;
+export const self = me;
+export const n = ((o: any) => 1)(self);
+`,
+			want: map[string]string{
+				"web function":       "index.ct:2",
+				"self object":        "index.ct:3",
+				"self.web function":  "index.ct:2",
+				"self.self constant": "index.ct:3",
+				"self.n constant":    "index.ct:4",
+				"n constant":         "index.ct:4",
+			},
+		},
+		{
+			name:  "namespace as its own default",
+			index: "export { default as b } from \"./b.ct\";\nexport const web = () => 1;\n",
+			b:     "import * as me from \"./b.ct\";\nexport default me;\nexport const f = () => 1;\n",
+			want: map[string]string{
+				"b object":           "b.ct:2",
+				"b.default constant": "b.ct:2",
+				"b.f function":       "b.ct:3",
+				"web function":       "index.ct:2",
+			},
+		},
+		{
+			name: "names of each other",
+			index: `var a: any = b, b: any = a;
+export const o = { f: () => 1, ...a };
+a = { f: () => 2 };
+export { a, b };
+`,
+			want: map[string]string{
+				"a object":     "index.ct:1",
+				"a.f function": "index.ct:1",
+				"b constant":   "index.ct:1",
+				"o object":     "index.ct:2",
+				"o.f function": "index.ct:2",
+			},
+		},
+		{
+			name: "objects spread in themselves",
+			index: `export var a: any = { f: () => 1, ...a, ...a, ...a };
+export var b: any = { ...c, f: () => 1 };
+export var c: any = { g: () => 2, ...b };
+`,
+			want: map[string]string{
+				"a object":     "index.ct:1",
+				"a.f function": "index.ct:1",
+				"b object":     "index.ct:2",
+				"b.f function": "index.ct:2",
+				"c object":     "index.ct:3",
+				"c.f function": "index.ct:2",
+				"c.g function": "index.ct:3",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, cacheDir, err := inspectFiles(t, "github.com/o/r@v1", map[string]string{
+				"github.com/o/r@v1/index.ct": tc.index,
+				"github.com/o/r@v1/b.ct":     tc.b,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, places(t, info.Exports, filepath.Join(cacheDir, "github.com/o/r@v1"), nil))
+		})
+	}
 }
 
 func TestPackageInfo_UnknownExport(t *testing.T) {
