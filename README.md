@@ -384,7 +384,7 @@ With `--error-format json` stdout is one document instead — `{ok, release, nam
 
 Validation uses the Kubernetes types `ct` was built with. If your cluster is newer and you use a field `ct` doesn't know yet, pass `--validate=false`.
 
-### Field reference offline — `ct explain`
+### Field and package reference — `ct explain`
 
 An unknown-field diagnostic points at `ct explain` for the object around the field (e.g. ``hint: check the field name and nesting with `ct explain Deployment.spec.template.spec.containers` ``). It shows the fields of a built-in kind, or of a field path inside it, with types, `-required-` markers and descriptions — from the same Kubernetes types validation uses, so it needs no cluster and no network:
 
@@ -407,6 +407,45 @@ FIELDS:
 ```
 
 Kinds are case-insensitive and list indexes are ignored (`ct explain pod.spec.containers[0].resources`). A kind served under several apiVersions resolves to the stable, newest one (core group first); pick another with `--api-version autoscaling/v1`. `-o json` prints one JSON document (`kind`, `apiVersion`, `path`, `type`, `required`, `description`, `fields[]`). An unknown kind or field exits with code 2 and names the closest match (`Deployment.spec has no field "replcas"` → `did you mean "replicas"`). Custom resources are not covered — their schemas live in their CRDs.
+
+With a package address, written as in an import, `ct explain` lists what the package exports and where each export is defined:
+
+```
+$ ct explain github.com/cloudticon/k8s-factories@master
+PACKAGE:    github.com/cloudticon/k8s-factories@master
+SOURCE:     /home/me/.ct/cache/github.com/cloudticon/k8s-factories@master
+
+EXPORTS:
+  app                     object    /home/me/.ct/cache/github.com/cloudticon/k8s-factories@master/app.ct:352
+    app.web               factory   /home/me/.ct/cache/github.com/cloudticon/k8s-factories@master/app.ct:203
+...
+  merge                   function  /home/me/.ct/cache/github.com/cloudticon/k8s-factories@master/patch.ct:12
+```
+
+A `factory` is a function that carries the schema of its input (`defineFactory` of `cloudticon/k8s`), an `object` has functions among its members, everything else that is not a `function` is a `constant`. Name an export, a member with a dot, to see the options of a factory:
+
+```
+$ ct explain github.com/cloudticon/k8s-factories@master app.web
+PACKAGE:    github.com/cloudticon/k8s-factories@master
+EXPORT:     app.web <factory>
+SOURCE:     /home/me/.ct/cache/github.com/cloudticon/k8s-factories@master/app.ct:203
+
+OPTIONS:
+  NAME              TYPE                       REQUIRED  DEFAULT  DESCRIPTION
+  name              string                     yes       -        -
+  image             string                     yes       -        -
+...
+  replicas          integer                    no        -        Fixed number of pods (default 1); not together with scaling.
+  scaling           object                     no        -        HPA and PDB instead of fixed replicas.
+  scaling.min       integer                    yes       -        -
+```
+
+- Nested fields follow their parent: `scaling.min`, `rules[].path` for the items of a list, `mounts.<key>.path` for the values of a map. `REQUIRED` is about the object the field is in: `scaling.min` is required once `scaling` is given.
+- `DEFAULT` is the default the schema declares, as JSON; a default the factory's code applies is only in the description. `any` is a value the schema does not describe.
+- For a function without a schema, an object or a constant it prints the file and line of the definition (for an object also its members); read the signature there. The line is left out when it is not known, e.g. for a JSON file or `export * as ns`. TypeScript types are not listed: they do not exist at runtime.
+- The package loads as an import does: from the package cache, with no network when it is there, downloaded otherwise. When `ct.lock` in the current directory pins the address, the pinned (or vendored) copy is read. A version with a slash needs the scheme: `https://github.com/o/r@release/1.0`.
+- `-o json` prints one JSON document: `package`, `source` and `exports[]` (`name`, `kind`, `file`, `line`, `members[]`, and for a factory `input` and `options[]`), or with an export `package` and the fields of that export. An option has `name`, `type`, `required`, `default` (only when the schema has one) and `description`.
+- An unknown export is an `import` diagnostic with exit code 2 and the closest name (`has no export "app.wbe"` → `did you mean "app.web"?`). A package that cannot be downloaded, bundled or run exits with code 1.
 
 ### Reporting bad input from a package
 
@@ -731,8 +770,8 @@ ct delete <name> [flags]
       --delete-namespaces     also delete the release's Namespaces (kept by default)
       --delete-crds           also delete the release's CRDs (kept by default)
 
-ct explain <Kind>[.<field>...] [flags]
-      --api-version string    apiVersion of the kind when it is served under several
+ct explain <Kind>[.<field>...] | <package> [<export>] [flags]
+      --api-version string    apiVersion of the kind when it is served under several (kinds only)
   -o, --output string         text or json (default text)
 
 ct list [flags]
@@ -828,7 +867,7 @@ internal/
   output/            YAML/JSON serializer
   scaffold/          ct init
 pkg/
-  engine/            transpiler (esbuild) + runtime (Goja) + values
+  engine/            transpiler (esbuild) + runtime (Goja) + values + package exports (ct explain <package>)
   diag/              structured diagnostics
   dts/               values.d.ts / globals.d.ts / dev.d.ts generation (ct types)
   gen/               resource() modules from CRDs and Kubernetes OpenAPI v3 (ct gen)

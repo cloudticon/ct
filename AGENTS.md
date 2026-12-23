@@ -43,7 +43,7 @@ internal/devbox/     ct-devbox: state, worker, status, tools, Access login
 internal/mapper/     ct content-mapper (TypeScript 7 content mapper for editors)
 internal/output/     YAML/JSON serializer
 internal/scaffold/   `ct init` (main.ct, values.json, AGENTS.md, CLAUDE.md templates)
-pkg/engine/          esbuild transpiler + Goja runtime + values loading
+pkg/engine/          esbuild transpiler + Goja runtime + values loading; exports of a package (`ct explain <package>`)
 pkg/diag/            structured diagnostics (stable codes, positions, hints)
 pkg/dts/             values.d.ts / globals.d.ts / dev.d.ts generation (`ct types`)
 pkg/gen/             resource module generator (`ct gen`)

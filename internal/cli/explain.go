@@ -9,6 +9,7 @@ import (
 
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/explain"
+	"github.com/cloudticon/ct/pkg/packages"
 	"github.com/spf13/cobra"
 )
 
@@ -20,15 +21,20 @@ type explainOpts struct {
 func newExplainCmd() *cobra.Command {
 	var opts explainOpts
 	cmd := &cobra.Command{
-		Use:   "explain <Kind>[.<field>...]",
-		Short: "Show the fields of a Kubernetes kind offline",
-		Long: "Shows the fields of a built-in Kubernetes kind, or of one field path inside it, with types, " +
+		Use:   "explain <Kind>[.<field>...] | <package> [<export>]",
+		Short: "Show the fields of a Kubernetes kind, or the exports of a package and the options of its factories",
+		Long: "With a kind: shows the fields of a built-in Kubernetes kind, or of one field path inside it, with types, " +
 			"whether they are required and their descriptions. It needs no cluster and no network: the schema " +
-			"is the one ct validates against, from the Kubernetes version ct was built with. Custom resources (CRDs) are not covered.",
-		Example: "ct explain Deployment.spec.strategy\nct explain Pod.spec.containers -o json",
-		Args:    usageArgs(cobra.ExactArgs(1)),
+			"is the one ct validates against, from the Kubernetes version ct was built with. Custom resources (CRDs) are not covered.\n\n" +
+			"With a package address, written as in an import: lists what the package exports, with the file and line of each definition. " +
+			"With an export too (a member with a dot: app.web): shows the options of a factory that has an input schema, " +
+			"or where any other export is defined. The package comes from the package cache and is downloaded only when it is not there; " +
+			"a package pinned in ./ct.lock is read at its pin. TypeScript types are not listed: they do not exist at runtime.",
+		Example: "ct explain Deployment.spec.strategy\nct explain Pod.spec.containers -o json\n" +
+			"ct explain github.com/cloudticon/k8s-factories@master\nct explain github.com/cloudticon/k8s-factories@master app.web",
+		Args: usageArgs(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runExplain(cmd, args[0], opts)
+			return runExplain(cmd, args, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.apiVersion, "api-version", "", "apiVersion of the kind when it is served under several (e.g. autoscaling/v1)")
@@ -40,12 +46,25 @@ func init() {
 	rootCmd.AddCommand(newExplainCmd())
 }
 
-func runExplain(cmd *cobra.Command, query string, opts explainOpts) error {
+func runExplain(cmd *cobra.Command, args []string, opts explainOpts) error {
 	format := strings.ToLower(opts.outputFmt)
 	if format != "" && format != "text" && format != "json" {
 		return usageError(cmd, fmt.Errorf("unsupported output format: %s", opts.outputFmt))
 	}
-	res, err := explain.Explain(query, opts.apiVersion)
+	if _, ok := packages.ImportURL(args[0]); ok {
+		if opts.apiVersion != "" {
+			return usageError(cmd, errors.New("--api-version is for Kubernetes kinds, not for packages"))
+		}
+		export := ""
+		if len(args) == 2 {
+			export = args[1]
+		}
+		return runExplainPackage(cmd, args[0], export, format == "json")
+	}
+	if len(args) == 2 {
+		return usageError(cmd, fmt.Errorf("%q is not a package address; only a package takes a second argument, the export", args[0]))
+	}
+	res, err := explain.Explain(args[0], opts.apiVersion)
 	if err != nil {
 		return explainError(cmd, err)
 	}

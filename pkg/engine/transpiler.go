@@ -91,13 +91,19 @@ func (t *Transpiler) Bundle(entryPoint string) (string, error) {
 		t.addRoot(baseDir)
 	}
 
-	result := api.Build(t.buildOptions(absEntry, baseDir))
+	return t.build(t.buildOptions(absEntry, baseDir), entryPoint)
+}
+
+// build runs esbuild and checks the versions of the packages it loaded; name
+// is what the bundle is of, for messages.
+func (t *Transpiler) build(opts api.BuildOptions, name string) (string, error) {
+	result := api.Build(opts)
 
 	if len(result.Errors) > 0 {
-		return "", t.bundleDiagnostics(result.Errors, baseDir)
+		return "", t.bundleDiagnostics(result.Errors, opts.AbsWorkingDir)
 	}
 	if len(result.OutputFiles) == 0 {
-		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", entryPoint)
+		return "", diag.Errorf(diag.CodeSyntax, "esbuild produced no output for %s", name)
 	}
 	if conflicts := t.bundleConflicts(); len(conflicts) > 0 {
 		return "", conflicts

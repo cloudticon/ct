@@ -18,6 +18,15 @@ import { helper } from "./lib/helper.ts";                              // a file
 - Private repositories need git credentials for https (for example `gh auth setup-git`). ct never waits on a password prompt.
 - `--no-cache` re-downloads the source and every imported package. Use it for branch versions such as `@master` when you do not use a lock.
 
+To see what a package exports, and the options of its factories, without reading its sources in the cache:
+
+```bash
+ct explain github.com/cloudticon/k8s-factories@master            # exports, with file and line
+ct explain github.com/cloudticon/k8s-factories@master app.web    # options of one factory
+```
+
+It uses the copy that `ct.lock` in the current directory pins, or the package cache. See [`ct explain` in the README](../README.md#field-and-package-reference--ct-explain).
+
 Relative imports stay inside their package. See [Rendering: imports stay inside the package](rendering.md#imports-stay-inside-the-package).
 
 ## Packages in a directory of a repository
