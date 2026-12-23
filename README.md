@@ -153,18 +153,40 @@ No `tsconfig.json`, no generated directories, no `node_modules`.
 
 ### High level: factories
 
-[`k8s-factories`](https://github.com/cloudticon/k8s-factories) builds common shapes for you. `webApp` registers a Deployment and a Service (plus HPA, PVCs and Ingress/VirtualService when asked):
+[`k8s-factories`](https://github.com/cloudticon/k8s-factories) builds common shapes for you. `app.web` registers a Deployment and a Service, plus a PodDisruptionBudget with `replicas` above 1, or an HPA and a PodDisruptionBudget with `scaling`:
 
 ```typescript
-import { webApp } from "github.com/cloudticon/k8s-factories@master";
+import { app, probe } from "github.com/cloudticon/k8s-factories@master";
 
-webApp({
+app.web({
   name: "api",
   image: Values.image,
-  port: 8080,
+  ports: { http: 8080 },
   replicas: Values.replicas,
-  probes: "/healthz",
+  probes: probe.http("/healthz"),
 });
+```
+
+`app.worker`, `app.job`, `app.cron` and `app.stateful` cover the other workloads. Pods run with `runAsNonRoot` and without capabilities by default, so the image must support a non-root user; `securityContext: false` turns this off.
+
+`createPlatform` sets the cluster-specific choices once (Gateway, secret store, monitoring, defaults merged under every app) and returns the `app` that uses them. `expose.http` routes hosts and path prefixes to apps with a Gateway API `HTTPRoute`; `expose.ingress` renders an `Ingress` for clusters without Gateway API:
+
+```typescript
+import { createPlatform, expose } from "github.com/cloudticon/k8s-factories@master";
+
+const { app } = createPlatform({
+  gateway: { name: "public", namespace: "gateway" },
+  defaults: { imagePullSecrets: ["ghcr"], resources: "small" },
+});
+
+const api = app.web({
+  name: "api",
+  image: Values.image,
+  ports: { http: 8080 },
+  scaling: { min: 2, max: 5 },   // instead of replicas; needs resources.requests
+});
+
+expose.http({ name: "api", hosts: [Values.host], routes: { "/": api } });
 ```
 
 ### Primitives: the Kubernetes API, typed
@@ -391,8 +413,8 @@ Kinds are case-insensitive and list indexes are ignored (`ct explain pod.spec.co
 Factories in packages should check their input and fail with an error that names the field. Throw an `Error` with a string `code`, and optionally a `path` (the field) and a `hint`; `ct` turns it into a diagnostic with exactly that code, path and hint. Use `invalid-input` for a bad argument to a factory:
 
 ```ts
-// lib/web-app.ts, inside a package
-export function webApp(opts: { replicas?: number }) {
+// lib/web-service.ts, inside a package
+export function webService(opts: { replicas?: number }) {
   if (opts.replicas !== undefined && typeof opts.replicas !== "number") {
     throw Object.assign(new Error("expected a number, got " + typeof opts.replicas), {
       code: "invalid-input",
@@ -417,7 +439,7 @@ The diagnostic points at the first stack frame outside imported packages, that i
       "column": 5,
       "path": "replicas",
       "hint": "pass an integer, e.g. replicas: 3",
-      "stack": [{ "file": "github.com/acme/infra@v1/lib/web-app.ts", "line": 3, "column": 11, "function": "webApp" }]
+      "stack": [{ "file": "github.com/acme/infra@v1/lib/web-service.ts", "line": 3, "column": 11, "function": "webService" }]
     }
   ]
 }

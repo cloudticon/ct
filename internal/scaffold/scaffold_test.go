@@ -49,7 +49,7 @@ func TestInit_MainCtContainsImports(t *testing.T) {
 
 	s := string(content)
 	assert.Contains(t, s, `from "github.com/cloudticon/k8s-factories@master"`)
-	assert.Contains(t, s, "webApp(")
+	assert.Contains(t, s, "app.web(")
 }
 
 func TestInit_ValuesJsonHasDefaults(t *testing.T) {
@@ -88,7 +88,7 @@ func TestInit_ForceOverwrites(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"main.ct", "values.json", "AGENTS.md", "CLAUDE.md", ".gitattributes"}, written)
 	content, _ := os.ReadFile(filepath.Join(dir, "main.ct"))
-	assert.Contains(t, string(content), "webApp(")
+	assert.Contains(t, string(content), "app.web(")
 }
 
 func TestInit_DoesNotCreateLegacyFiles(t *testing.T) {

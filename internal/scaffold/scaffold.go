@@ -7,22 +7,24 @@ import (
 	"strings"
 )
 
-const mainCtTemplate = `import { webApp } from "github.com/cloudticon/k8s-factories@master";
+const mainCtTemplate = `import { app } from "github.com/cloudticon/k8s-factories@master";
 
-// webApp registers a Deployment and a Service (plus HPA/Ingress when asked).
+// app.web registers a Deployment and a Service, plus a PodDisruptionBudget when
+// replicas > 1. Set scaling instead of replicas for a HorizontalPodAutoscaler.
+// Pods must run as a non-root user, so the image has to support that.
 // Drop down to primitives from github.com/cloudticon/k8s for anything else.
-webApp({
+app.web({
   name: Values.name,
   image: Values.image,
-  port: Values.port,
+  ports: { http: Values.port },
   replicas: Values.replicas,
 });
 `
 
 const valuesJsonTemplate = `{
   "name": "web-app",
-  "image": "nginx:1.27",
-  "port": 80,
+  "image": "nginxinc/nginx-unprivileged:1.27",
+  "port": 8080,
   "replicas": 2
 }
 `
@@ -90,13 +92,17 @@ Each diagnostic carries one of these codes (stable; tools match them):
   There is no npm. Relative imports stay inside the project (` + "`import-outside-package`" + `);
   ` + "`ct.lock`" + ` pins package versions (` + "`ct lock`" + `), keep it committed.
 - No async/await: rendering is synchronous.
-- Prefer factories from github.com/cloudticon/k8s-factories (` + "`webApp`" + `, ...);
-  use primitives from github.com/cloudticon/k8s for other objects.
+- Prefer factories from github.com/cloudticon/k8s-factories: ` + "`app.web`" + ` (and
+  ` + "`app.worker`, `app.job`, `app.cron`, `app.stateful`" + `) for workloads,
+  ` + "`expose.http`" + ` for a Gateway API route, ` + "`createPlatform`" + ` for the cluster's
+  gateway, secret store and defaults. Use primitives from
+  github.com/cloudticon/k8s for other objects.
 - Each object needs a unique kind + name + namespace.
 - ` + "`Values`" + ` keys: reading a key that no values file declares is an error
   (` + "`unknown-values-key`" + `). Declare every key in the values file; write ` + "`null`" + `
   for optional ones and read them with ` + "`?.`" + ` or ` + "`??`" + `. The project values file
-  (` + "`values.json`" + `/` + "`values.yaml`" + `) is always the base; ` + "`-f`" + ` files layer on top.
+  (` + "`values.json`" + `/` + "`values.yaml`" + `/` + "`values.yml`" + `) is always
+  the base; ` + "`-f`" + ` files layer on top.
 - ` + "`Release.name`" + ` is the first argument of ` + "`ct template`" + `/` + "`apply`" + ` (for ` + "`ct check`" + `:
   ` + "`--name`" + `, default the directory name); ` + "`Release.namespace`" + ` is ` + "`-n`" + `
   (default ` + "`default`" + `). Use them instead of hardcoding names and namespaces.
