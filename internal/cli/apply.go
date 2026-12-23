@@ -131,13 +131,18 @@ func planRelease(ctx context.Context, cluster k8s.Cluster, releaseName string, r
 	return plan, nil
 }
 
-// planError is applyerr.Map for every object a dry run rejected.
+// planError is applyerr.Map for every object a dry run rejected, except that
+// a missing namespace is reported once, at its first object, with the number
+// of objects it affects.
 func planError(err error, where applyerr.Origins) error {
 	joined, ok := err.(interface{ Unwrap() []error })
 	if !ok {
 		return applyerr.Map(err, where)
 	}
 	var list diag.List
+	var missing []string      // missing namespaces, in the order first seen
+	at := map[string]int{}    // namespace to its diagnostic in list
+	count := map[string]int{} // namespace to the objects it affects
 	for _, e := range joined.Unwrap() {
 		var objErr *k8s.ObjectError
 		if !errors.As(e, &objErr) {
@@ -147,7 +152,22 @@ func planError(err error, where applyerr.Origins) error {
 		if !errors.As(applyerr.Map(e, where), &l) {
 			return applyerr.Map(err, where)
 		}
+		if name, ok := applyerr.MissingNamespace(e); ok && len(l) == 1 && l[0].Code == diag.CodeNamespaceNotFound {
+			count[name]++
+			if count[name] > 1 {
+				continue
+			}
+			missing = append(missing, name)
+			at[name] = len(list)
+		}
 		list = append(list, l...)
+	}
+	for _, name := range missing {
+		noun := "objects"
+		if count[name] == 1 {
+			noun = "object"
+		}
+		list[at[name]].Message += fmt.Sprintf(" (affects %d %s)", count[name], noun)
 	}
 	return list
 }

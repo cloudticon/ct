@@ -102,17 +102,33 @@ func Map(err error, where Origins) error {
 	return diag.List{d}
 }
 
-func namespaceNotFound(err error) (diag.Diagnostic, bool) {
-	var status *apierrors.StatusError
-	if errors.As(err, &status) && apierrors.IsNotFound(err) && status.ErrStatus.Details != nil &&
-		status.ErrStatus.Details.Kind == "namespaces" {
-		return diag.Diagnostic{
-			Code:    diag.CodeNamespaceNotFound,
-			Message: fmt.Sprintf("apply failed: %v", status),
-			Hint:    "pass --create-namespace, or register a Namespace object in main.ct",
-		}, true
+// MissingNamespace returns the name of the namespace the API server said does
+// not exist, if that is what err is about.
+func MissingNamespace(err error) (string, bool) {
+	status, ok := missingNamespaceStatus(err)
+	if !ok {
+		return "", false
 	}
-	return diag.Diagnostic{}, false
+	return status.ErrStatus.Details.Name, true
+}
+
+func missingNamespaceStatus(err error) (*apierrors.StatusError, bool) {
+	var status *apierrors.StatusError
+	ok := errors.As(err, &status) && apierrors.IsNotFound(err) && status.ErrStatus.Details != nil &&
+		status.ErrStatus.Details.Kind == "namespaces"
+	return status, ok
+}
+
+func namespaceNotFound(err error) (diag.Diagnostic, bool) {
+	status, ok := missingNamespaceStatus(err)
+	if !ok {
+		return diag.Diagnostic{}, false
+	}
+	return diag.Diagnostic{
+		Code:    diag.CodeNamespaceNotFound,
+		Message: fmt.Sprintf("apply failed: %v", status),
+		Hint:    "pass --create-namespace, or register a Namespace object in main.ct",
+	}, true
 }
 
 func statusMessage(err error) string {

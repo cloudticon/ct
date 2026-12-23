@@ -77,7 +77,7 @@ See [GitOps](gitops.md).
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
-| `namespace-not-found` | the target namespace does not exist | `--create-namespace`, or a Namespace object in `main.ct` |
+| `namespace-not-found` | the target namespace does not exist (`ct diff` and `ct apply --dry-run` report it once per namespace, with the number of objects) | `--create-namespace`, or a Namespace object in `main.ct` |
 | `forbidden` | the cluster refused access | check `--context` and the user's RBAC |
 | `not-owned` | an existing object belongs to no or another release | `--adopt` if this release should own it |
 | `field-conflict` | another field manager owns fields the code sets | `--force-conflicts`, or stop setting them |

@@ -24,6 +24,15 @@ func TestMap_MissingNamespaceGetsHint(t *testing.T) {
 	assert.Contains(t, list[0].Hint, "--create-namespace")
 }
 
+func TestMissingNamespace(t *testing.T) {
+	name, ok := MissingNamespace(&k8s.ObjectError{Object: k8s.Resource{}, Err: apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "ghost")})
+	assert.True(t, ok)
+	assert.Equal(t, "ghost", name)
+
+	_, ok = MissingNamespace(apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, "ghost"))
+	assert.False(t, ok)
+}
+
 func TestMap_OtherErrorsPassThrough(t *testing.T) {
 	err := Map(errors.New("boom"), nil)
 	assert.EqualError(t, err, "apply failed: boom")
