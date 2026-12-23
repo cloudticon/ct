@@ -191,14 +191,45 @@ func TestErrors_HideURLCredentials(t *testing.T) {
 	for _, url := range []string{
 		"http://user:s3cret@127.0.0.1:1/acme/lib.git",
 		"http://s3cret@127.0.0.1:1/acme/lib.git",
+		"http://user:s3'cret@127.0.0.1:1/acme/lib.git",
+		`http://user:s3"cret@127.0.0.1:1/acme/lib.git`,
+		"http://user:s3@cret@127.0.0.1:1/acme/lib.git",
 	} {
 		dest := filepath.Join(t.TempDir(), "pkg")
 		_, cloneErr := git.Clone(url, "", dest)
 		_, fetchErr := git.FetchSHA(url, "")
 		for _, err := range []error{cloneErr, fetchErr} {
 			assertOneLineGitError(t, err, dest)
-			assert.NotContains(t, err.Error(), "s3cret")
+			assert.NotContains(t, err.Error(), "cret")
 			assert.Contains(t, err.Error(), "http://127.0.0.1:1/acme/lib.git")
 		}
 	}
+}
+
+func TestErrors_KeepAtSignInPath(t *testing.T) {
+	t.Setenv("no_proxy", "*")
+	t.Setenv("NO_PROXY", "*")
+	git := packages.NewGitClient()
+	const want = "http://127.0.0.1:1/a@v1.git"
+
+	for _, url := range []string{want, "http://user:s3cret@127.0.0.1:1/a@v1.git"} {
+		_, cloneErr := git.Clone(url, "", filepath.Join(t.TempDir(), "pkg"))
+		_, fetchErr := git.FetchSHA(url, "v1")
+		require.Error(t, cloneErr)
+		require.Error(t, fetchErr)
+		assert.Contains(t, cloneErr.Error(), "git clone "+want+": ")
+		assert.Contains(t, fetchErr.Error(), "git ls-remote "+want+" v1: ")
+		assert.NotContains(t, cloneErr.Error()+fetchErr.Error(), "s3cret")
+	}
+}
+
+func TestClone_NonEmptyDestination_OneLine(t *testing.T) {
+	bare := initBareRepo(t)
+	dest := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "file"), nil, 0o644))
+
+	_, err := packages.NewGitClient().Clone(bare, "", dest)
+
+	assertOneLineGitError(t, err, dest)
+	assert.EqualError(t, err, "git clone "+bare+": destination path 'the destination directory' already exists and is not an empty directory.")
 }

@@ -80,12 +80,19 @@ func gitCommand(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// failureReason is the one-line cause of a failed git run against url.
+// failureReason is the one-line cause of a failed git run against url. dir is
+// the destination of a clone, "" when git wrote to none.
 func failureReason(url, ref, dir, out string, err error) string {
-	return cache.GitFailureReason(urlHost(redactURLs(url)), ref, dir, redactURLs(out), err)
+	// Named here: the classifier would call the directory "the cache".
+	if dir != "" {
+		out = strings.ReplaceAll(out, dir, "the destination directory")
+	}
+	return cache.GitFailureReason(urlHost(redactURLs(url)), ref, "", redactURLs(out), err)
 }
 
-var userinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^\s'"]*)@`)
+// userinfoRe matches everything up to the last @ before the first slash: a
+// password may hold quotes or @, and an @ in the path is not userinfo.
+var userinfoRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*)://([^\s/]*)@`)
 
 // redactURLs removes passwords and tokens from the URLs in s. An http user
 // name may itself be a token, so it goes too; an ssh user name stays.
