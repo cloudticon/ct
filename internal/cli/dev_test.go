@@ -3,7 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/cloudticon/ct/internal/dev"
 	"github.com/cloudticon/ct/pkg/diag"
-	"github.com/cloudticon/ct/pkg/k8s"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,11 +116,33 @@ func TestDevCmd_ExplicitEnvFileIsRequired(t *testing.T) {
 	assert.True(t, captured.EnvFileRequired)
 }
 
-func TestDevError_NotOwnedGetsADevHint(t *testing.T) {
-	obj := k8s.Resource{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "cfg"}}
-	err := devError(fmt.Errorf("applying resources: %w", &k8s.ObjectError{Object: obj, Err: &k8s.NotOwnedError{Owner: "shop"}}))
-	var list diag.List
-	require.ErrorAs(t, err, &list)
-	assert.Equal(t, diag.CodeNotOwned, list[0].Code)
-	assert.Contains(t, list[0].Hint, "--name")
+// A rejected apply prints like in ct apply; other failures say they come from
+// dev mode and are cluster errors.
+func TestRunDev_RunnerErrors(t *testing.T) {
+	rejected := diag.List{{Code: diag.CodeNotOwned, Message: "taken"}}
+	tests := []struct {
+		name    string
+		err     error
+		message string
+		exit    int
+	}{
+		{name: "diagnostics", err: rejected, message: rejected.Error(), exit: ExitCodeError},
+		{name: "prose", err: errors.New("boom"), message: "running dev mode: boom", exit: ExitCodeCluster},
+	}
+	origRunner := runDevMode
+	t.Cleanup(func() { runDevMode = origRunner })
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runDevMode = func(context.Context, dev.RunOpts) error { return tt.err }
+			cmd := newDevCmd()
+			cmd.SetArgs([]string{"--context", "kind-ct-test"})
+			cmd.SetOut(new(bytes.Buffer))
+			cmd.SetErr(new(bytes.Buffer))
+
+			err := cmd.Execute()
+
+			require.EqualError(t, err, tt.message)
+			assert.Equal(t, tt.exit, ExitCode(err))
+		})
+	}
 }

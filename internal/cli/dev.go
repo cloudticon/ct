@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/cloudticon/ct/internal/dev"
 	"github.com/cloudticon/ct/pkg/diag"
-	"github.com/cloudticon/ct/pkg/k8s"
 	"github.com/spf13/cobra"
 )
 
@@ -77,30 +75,15 @@ func runDev(cmd *cobra.Command, opts devOpts) error {
 		Stdout:          cmd.OutOrStdout(),
 		Stderr:          cmd.ErrOrStderr(),
 	}); err != nil {
-		return devError(fmt.Errorf("running dev mode: %w", err))
+		// A diagnostic list, e.g. a rejected apply, is printed as ct apply
+		// prints it; anything else says where it happened.
+		if _, ok := err.(diag.List); !ok {
+			err = fmt.Errorf("running dev mode: %w", err)
+		}
+		return clusterError(err)
 	}
 
 	return nil
-}
-
-// devError turns an apply rejection into the same diagnostics as ct apply,
-// with a ct dev hint for objects another release owns.
-func devError(err error) error {
-	var objErr *k8s.ObjectError
-	if !errors.As(err, &objErr) {
-		return clusterError(err)
-	}
-	mapped := applyError(err, nil)
-	var list diag.List
-	if errors.As(mapped, &list) {
-		for i := range list {
-			if list[i].Code == diag.CodeNotOwned {
-				list[i].Hint = "the object belongs to another release (e.g. one installed with ct apply); give the dev release that name with --name, or `ct delete` the other release first"
-			}
-		}
-		return clusterError(list)
-	}
-	return clusterError(mapped)
 }
 
 // devSignalContext cancels the dev session on Ctrl+C or SIGTERM so it can
