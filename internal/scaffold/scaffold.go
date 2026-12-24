@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const mainCtTemplate = `import { app } from "github.com/cloudticon/k8s-factories@master";
+const mainCtTemplate = `import { app } from "github.com/cloudticon/k8s-factories@` + K8sFactoriesVersion + `";
 
 // app.web registers a Deployment and a Service, plus a PodDisruptionBudget when
 // replicas > 1. Set scaling instead of replicas for a HorizontalPodAutoscaler.
@@ -53,7 +53,8 @@ read in code as ` + "`Values.<key>`" + `.
 - Field reference, offline: ` + "`ct explain Deployment.spec.template.spec.containers`" + `.
 - Editor types: ` + "`ct types .`" + `.
 - Typed CRDs: ` + "`ct gen crd <file|dir|https-url> -o resources --import <cloudticon/k8s import>`" + ` writes ` + "`resource()`" + `
-  modules to import (see docs/packages.md in the ct repository).
+  modules to import; pass ` + "`--import github.com/cloudticon/k8s@" + K8sVersion + "`" + `
+  (see docs/packages.md in the ct repository).
 - Preview: ` + "`ct diff <release> . -n <namespace> --context <context>`" + ` lists what apply
   would create, change and prune; ` + "`ct apply ... --dry-run`" + ` checks every object with
   the API server without writing.
@@ -63,7 +64,7 @@ read in code as ` + "`Values.<key>`" + `.
 ## Where the code of imports lives
 
 Imported packages are cloned to ` + "`~/.ct/cache/<host>/<owner>/<repo>@<version>/`" + `
-(for example ` + "`~/.ct/cache/github.com/cloudticon/k8s-factories@master/`" + `). Read
+(for example ` + "`~/.ct/cache/github.com/cloudticon/k8s-factories@" + K8sFactoriesVersion + "/`" + `). Read
 the TypeScript there to see which options a factory accepts and which objects
 a primitive builds. Do not edit the cache.
 
@@ -89,6 +90,8 @@ Each diagnostic carries one of these codes (stable; tools match them):
 ## Rules
 
 - Imports are URLs (` + "`github.com/<owner>/<repo>@<version>`" + `) or relative paths.
+  Import a package by its version tag, not by a branch such as ` + "`master`" + `:
+  a branch moves, and a branch next to a tag is a ` + "`version-conflict`" + `.
   There is no npm. Relative imports stay inside the project (` + "`import-outside-package`" + `);
   ` + "`ct.lock`" + ` pins package versions (` + "`ct lock`" + `), keep it committed.
 - No async/await: rendering is synchronous.
@@ -96,7 +99,7 @@ Each diagnostic carries one of these codes (stable; tools match them):
   ` + "`app.worker`, `app.job`, `app.cron`, `app.stateful`" + `) for workloads,
   ` + "`expose.http`" + ` for a Gateway API route, ` + "`createPlatform`" + ` for the cluster's
   gateway, secret store and defaults. Use primitives from
-  github.com/cloudticon/k8s for other objects.
+  ` + "`github.com/cloudticon/k8s@" + K8sVersion + "`" + ` for other objects.
 - Each object needs a unique kind + name + namespace.
 - ` + "`Values`" + ` keys: reading a key that no values file declares is an error
   (` + "`unknown-values-key`" + `). Declare every key in the values file; write ` + "`null`" + `
