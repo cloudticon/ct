@@ -1,0 +1,4 @@
+import { webService } from "./lib/web-service";
+
+// Broken on purpose: the factory rejects the string, see expected-codes.
+webService({ replicas: "3" });

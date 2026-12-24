@@ -1,0 +1,4 @@
+{
+  "replicas": 5,
+  "env": { "LOG_LEVEL": "warn", "WORKERS": 4 }
+}

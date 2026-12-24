@@ -1,0 +1,10 @@
+import { resource, z } from "github.com/cloudticon/k8s@v1.36.2";
+
+const redis = resource("redis.redis.opstreelabs.in/v1beta2", "Redis", {
+  spec: { kubernetesConfig: z.object({ image: z.string() }) },
+});
+
+// values.json: "redis": null, or "redis": { "enabled": true }
+if (Values.redis?.enabled) {
+  redis({ name: "cache", kubernetesConfig: { image: "redis:7.2" } });
+}

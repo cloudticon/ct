@@ -900,6 +900,7 @@ pkg/
   pkgimage/          ct build: reproducible package image, push and tarball
   rendercontract/    render contract v1: the result envelope of ct contract render
   packages/          import parsing and dependency sync
+examples/            the TypeScript examples of README.md and docs/ as projects, rendered in CI
 test/e2e/controller/ manual end-to-end test of ct build + ct-controller + Flux on kind
 ```
 
@@ -909,7 +910,10 @@ test/e2e/controller/ manual end-to-end test of ct build + ct-controller + Flux o
 go test -race ./...
 go vet ./...
 go build -ldflags="-s -w" -o ct ./cmd/ct
+CT_BIN="$PWD/ct" go test -count=1 ./examples   # render the examples and a `ct init` project (needs network)
 ```
+
+Every `ts` block of this file and `docs/*.md` is part of a project in `examples/`, line for line (the few that cannot render are listed with a reason in `examples/examples_test.go`); `go test ./...` fails when one changes without the other.
 
 ## Feedback and contributing
 

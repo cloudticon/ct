@@ -1,0 +1,19 @@
+import { deployment } from "github.com/cloudticon/k8s@v1.36.2";
+
+const labels = { app: Release.name };
+
+deployment({
+  name: Release.name,
+  replicas: Values.replicas,
+  selector: { matchLabels: labels },
+  template: {
+    metadata: { labels },
+    spec: {
+      containers: [{
+        name: "web",
+        image: `${Values.image.repository}:${Values.image.tag}`,
+        env: Object.entries(Values.env ?? {}).map(([name, value]) => ({ name, value: String(value) })),
+      }],
+    },
+  },
+});
