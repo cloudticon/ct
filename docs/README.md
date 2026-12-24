@@ -11,6 +11,6 @@ The [README](../README.md) is the reference: install, writing `main.ct`, values,
 | [`ct-controller`: render package images in the cluster](ct-controller.md) | you deliver a package image through a `CtRelease` and Flux |
 | [`ct-devbox`: development environments over MCP](ct-devbox.md) | you want an agent to run a branch from its sources on a cluster, live after every push |
 | [Diagnostics and exit codes](diagnostics.md) | you script ct or build a tool on its errors |
-| [Upgrading to the GitOps release](upgrading.md) | you upgrade an existing project or cluster |
+| [Upgrading to v0.1.0](upgrading.md) | you upgrade an existing project or cluster; see also the [release notes](releases/v0.1.0.md) |
 
 Direction documents: [ct as an AI-friendly Helm replacement](rfc/ai-friendly-helm-replacement.md), [GitOps delivery with Flux and Argo CD](rfc/gitops-delivery.md).
