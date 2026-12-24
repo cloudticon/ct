@@ -1,0 +1,4 @@
+{
+  "image": "ghcr.io/acme/api:1.0.0",
+  "host": "api.example.com"
+}

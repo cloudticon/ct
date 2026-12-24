@@ -1,0 +1,22 @@
+import { configMap, deployment } from "github.com/cloudticon/k8s@v1.36.2";
+
+const data = { LOG_LEVEL: "info", PUBLIC_URL: Values.publicUrl };
+const env = configMap({ name: hashedName("app-env", data), data });
+// ... envFrom: [{ configMapRef: { name: env.metadata.name } }]
+
+const labels = { app: "web" };
+
+deployment({
+  name: "web",
+  selector: { matchLabels: labels },
+  template: {
+    metadata: { labels },
+    spec: {
+      containers: [{
+        name: "web",
+        image: Values.image,
+        envFrom: [{ configMapRef: { name: env.metadata.name } }],
+      }],
+    },
+  },
+});

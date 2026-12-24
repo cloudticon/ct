@@ -1,0 +1,15 @@
+// lib/worker.ct
+import { deployment } from "github.com/cloudticon/k8s@v1.36.2";
+
+export function worker(w: { name: string; queue: string; replicas?: number }) {
+  const labels = { app: `worker-${w.name}` };
+  return deployment({
+    name: `worker-${w.name}`,
+    replicas: w.replicas ?? 1,
+    selector: { matchLabels: labels },
+    template: {
+      metadata: { labels },
+      spec: { containers: [{ name: "worker", image: Values.image, args: ["--queue", w.queue] }] },
+    },
+  });
+}

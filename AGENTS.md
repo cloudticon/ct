@@ -13,7 +13,20 @@ go test -race ./...
 go build -ldflags="-s -w" -o ct ./cmd/ct             # then delete ./ct, it is not tracked
 ```
 
-These are the same checks as `.github/workflows/build.yml`. Unit tests use a fake cluster (`pkg/k8s/k8stest`) and need no Kubernetes access.
+`.github/workflows/build.yml` runs the same checks, and the examples below. Unit tests use a fake cluster (`pkg/k8s/k8stest`) and need no Kubernetes access.
+
+### Examples of the documentation
+
+Every `ts`/`typescript` block of `README.md` and `docs/*.md` must appear line for line (indentation aside) in a `.ct` or `.ts` file of a project `examples/<name>/`, and every project must hold such a block. `go test ./...` checks that offline; the `examples` job of `build.yml` also renders each project, with all its values variants, and a fresh `ct init` project. After a change to a block, a project, the scaffold or the renderer, run the same step (it downloads the libraries from GitHub):
+
+```bash
+go build -ldflags="-s -w" -o ct ./cmd/ct
+CT_BIN="$PWD/ct" go test -count=1 -v ./examples      # then delete ./ct
+```
+
+- To add an example, write `examples/<name>/main.ct` around the block, with the values it reads in `values.json` (and `values-<variant>.json` for the other branches of its conditions).
+- An example that is broken on purpose has a file `expected-codes` with the diagnostic codes it must give, one per line.
+- Only a block that cannot render (a signature, a made-up address) goes to `notRendered` in `examples/examples_test.go`, with the reason.
 
 ### End-to-end test of ct-controller (manual)
 
@@ -58,6 +71,7 @@ pkg/release/         Release files (ct render)
 pkg/pkgimage/        `ct build`: reproducible package image, push and tarball
 pkg/rendercontract/  render contract v1: the result envelope of `ct contract render`
 pkg/packages/        import parsing and dependency sync
+examples/            TypeScript examples of README.md and docs/*.md as ct projects, rendered in CI
 test/e2e/controller/ manual e2e test of ct build + ct-controller + Flux on kind (run.sh)
 docs/                user guides (index: docs/README.md)
 docs/rfc/            direction documents

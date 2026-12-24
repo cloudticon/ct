@@ -1,0 +1,15 @@
+import { createPlatform, expose } from "github.com/cloudticon/k8s-factories@v1.1.0";
+
+const { app } = createPlatform({
+  gateway: { name: "public", namespace: "gateway" },
+  defaults: { imagePullSecrets: ["ghcr"], resources: "small" },
+});
+
+const api = app.web({
+  name: "api",
+  image: Values.image,
+  ports: { http: 8080 },
+  scaling: { min: 2, max: 5 },   // instead of replicas; needs resources.requests
+});
+
+expose.http({ name: "api", hosts: [Values.host], routes: { "/": api } });
