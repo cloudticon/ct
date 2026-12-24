@@ -50,7 +50,7 @@ var rootCmd = &cobra.Command{
 func init() {
 	rootCmd.Version = version
 	rootCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return usageError(cmd, err) })
-	rootCmd.Long += "\n\nExit codes:\n  0  success\n  1  error in .ct code, values or manifests (render and validation)\n  2  wrong use of ct (arguments, flags, unknown command)\n  3  cluster error (connection, authorization, rejected request, release locked by another run)"
+	rootCmd.Long += "\n\nExit codes:\n  0  success\n  1  error in .ct code, values or manifests (render and validation), or an object the cluster rejected\n  2  wrong use of ct (arguments, flags, unknown command)\n  3  cluster error not about one object (connection, refused request, missing namespace, release locked by another run)"
 	rootCmd.PersistentFlags().StringVar(&errorFormat, "error-format", "text", "how to print errors: text, or json for tools and AI agents")
 }
 

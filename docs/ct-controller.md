@@ -21,7 +21,7 @@ Requirements: Flux with the `ExternalArtifact` resource and its feature gate on 
 Every release publishes `ct-controller.yaml` (CRD, namespace, RBAC, Service, NetworkPolicy and Deployment) next to the binaries, and the image `ghcr.io/cloudticon/ct-controller:<tag>` (public, `linux/amd64`). Apply the manifest of the release you use:
 
 ```bash
-kubectl apply -f https://github.com/cloudticon/ct/releases/download/v0.1.0-beta.5/ct-controller.yaml
+kubectl apply -f https://github.com/cloudticon/ct/releases/download/v0.1.0/ct-controller.yaml
 ```
 
 Maintainers: GHCR creates a new package private, and the `org.opencontainers.image.source` label in `Dockerfile.controller` only links it to the repository. After the first tagged release the owner must check that the `ghcr.io/cloudticon/ct-controller` package is public (package settings), or `ct-system` will need a pull secret.

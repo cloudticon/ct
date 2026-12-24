@@ -91,7 +91,7 @@ docs/rfc/            direction documents
   ```
 
   Keep `KUBECONFIG` pointing at that file for the whole session and always pass `--context kind-ct-test`. If `KUBECONFIG` is unset or `kubectl config current-context` is not `kind-ct-test`, stop.
-- **Tags follow `v0.1.0-beta.N`.** Release tags are public: create or push one only when the repository owner asks. Do not invent other tag shapes.
+- **Tags follow `vX.Y.Z`.** The first is `v0.1.0`; the `v0.1.0-beta.N` line is closed. Release tags are public: create or push one only when the repository owner asks. Do not invent other tag shapes.
 - **Every CLI change updates `README.md`** (CLI reference, examples, Source layout when packages move). The README is the user-facing contract.
 - Keep the binary static and Node-free: no new runtime dependency on external tools such as `node`, `tsc` or `kubectl`.
 - Write tests with the change; prefer the fake cluster and table tests as the neighbouring `_test.go` files do.

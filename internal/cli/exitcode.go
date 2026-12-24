@@ -9,8 +9,9 @@ import (
 )
 
 // Exit codes. An agent decides what to fix from the code alone:
-// 1 - the .ct code, values or manifests are wrong; 2 - ct was called wrongly;
-// 3 - the cluster is unreachable, refused the request or failed.
+// 1 - the .ct code, values or manifests are wrong, or the cluster rejected an
+// object; 2 - ct was called wrongly; 3 - the cluster is unreachable or failed,
+// a namespace is missing or the release is locked.
 const (
 	ExitCodeError   = 1
 	ExitCodeUsage   = 2
@@ -55,9 +56,9 @@ func usageError(cmd *cobra.Command, err error) error {
 	}}}
 }
 
-// clusterError marks err as a cluster problem (connection, authorization,
-// rejection). Code problems that already are diagnostics keep exit code 1,
-// except namespace-not-found, which the cluster reported.
+// clusterError marks err as a cluster problem (exit code 3). Errors that
+// already are diagnostics, rejected objects included, keep exit code 1, except
+// namespace-not-found and release-locked.
 func clusterError(err error) error {
 	var ee *exitError
 	if err == nil || errors.As(err, &ee) {

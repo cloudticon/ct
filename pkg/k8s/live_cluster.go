@@ -86,7 +86,7 @@ func (lc *liveCluster) DeleteRelease(ctx context.Context, ns, release string, op
 		if isCRD(ref) {
 			flag = "--delete-crds"
 		}
-		log.Printf("kept %s/%s (pass %s to delete it)", ref.Kind, ref.Name, flag)
+		log.Printf("kept %s/%s (run `ct delete %s -n %s %s` to delete it)", ref.Kind, ref.Name, release, lockNs, flag)
 	}
 	deleted, err := c.del(ctx, remove, release, lockNs)
 	if err != nil {
