@@ -491,9 +491,9 @@ The exit code tells you what to fix:
 | Code | Meaning | What to do |
 |------|---------|------------|
 | 0 | Success | - |
-| 1 | Error in `.ct` code, values or manifests (render and validation) | Fix the code; the diagnostic has `file:line` |
+| 1 | Error in `.ct` code, values or manifests (render and validation), or the cluster rejected an object that ct applies or checks (apply, diff, dev) | Fix what the diagnostic points at (`file:line`); for `forbidden`, check `--context` and RBAC |
 | 2 | Wrong use of `ct` (arguments, flags, unknown command) | Fix the call; the error shows the usage line and an example |
-| 3 | Cluster error (connection, authorization, request rejected by apply, diff, delete, list, dev) | Check the cluster, kubeconfig and `--context` |
+| 3 | Any other cluster error: connection, a refused request (listing, a failed delete or prune), `namespace-not-found`, `release-locked` | Check the cluster, kubeconfig and `--context` |
 
 `--error-format json` keeps the same codes. Releases before `v0.1.0-beta.2` exited with 1 for every error; scripts that test for exactly 1 must accept 2 and 3 too.
 

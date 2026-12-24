@@ -7,9 +7,9 @@ Every error ct reports is a diagnostic with a **stable code**. Tools and coding 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
 | 0 | success | — |
-| 1 | the `.ct` code, values, manifests, lock or Release files are wrong, or the flags must change (`not-owned`, `field-conflict`, `empty-render`) | fix what the diagnostic points at |
+| 1 | the `.ct` code, values, manifests, lock or Release files are wrong, the flags must change (`not-owned`, `field-conflict`, `empty-render`), or the cluster rejected an object that ct applies or checks (`forbidden`, `invalid-value`, `unknown-kind`, ...) | fix what the diagnostic points at; for `forbidden`, check `--context` and RBAC |
 | 2 | wrong use of ct: arguments, flags, unknown command (`usage`) | fix the call; the hint shows the usage line and an example |
-| 3 | cluster error: connection, authorization, a rejected request, `namespace-not-found`, `release-locked` | check the cluster, kubeconfig and `--context`; retry a `release-locked` later |
+| 3 | any other cluster error: connection, a refused request (listing, a failed delete or prune), `namespace-not-found`, `release-locked` | check the cluster, kubeconfig and `--context`; retry a `release-locked` later |
 
 ## Codes
 

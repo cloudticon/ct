@@ -71,9 +71,12 @@ a primitive builds. Do not edit the cache.
 ## Exit codes
 
 - 0: success.
-- 1: the .ct code, values or manifests are wrong. Fix the project.
+- 1: the .ct code, values or manifests are wrong, or the cluster rejected an
+  object on apply. Fix what the diagnostic points at.
 - 2: ct was called wrongly (arguments, flags, command). Read the usage hint.
-- 3: the cluster is unreachable or refused the request. Not a code problem.
+- 3: the cluster is unreachable or refused another request (listing, deleting,
+  pruning), a namespace is missing or another run holds the release. Not a code
+  problem.
 
 ## Diagnostic codes
 
