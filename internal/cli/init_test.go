@@ -89,11 +89,12 @@ func TestInitCmd_ReportsFilesAndNextStep(t *testing.T) {
 
 // requireFactoriesRepo skips the test when the factory library cannot be
 // reached. In CI (CI is set) that is a failure, so the check is never lost.
+// It asks only for the repository: a missing tag fails the render instead.
 func requireFactoriesRepo(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", "https://github.com/cloudticon/k8s-factories", "refs/heads/master")
+	cmd := exec.CommandContext(ctx, "git", "ls-remote", "https://github.com/cloudticon/k8s-factories", "HEAD")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()

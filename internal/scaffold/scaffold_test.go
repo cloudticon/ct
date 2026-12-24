@@ -48,7 +48,7 @@ func TestInit_MainCtContainsImports(t *testing.T) {
 	require.NoError(t, err)
 
 	s := string(content)
-	assert.Contains(t, s, `from "github.com/cloudticon/k8s-factories@master"`)
+	assert.Contains(t, s, `from "github.com/cloudticon/k8s-factories@v1.1.0"`)
 	assert.Contains(t, s, "app.web(")
 }
 
@@ -119,6 +119,19 @@ func TestInit_KeepsAnExistingAgentsMd(t *testing.T) {
 	require.NoError(t, err)
 	content, _ := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
 	assert.Equal(t, "# repo rules", string(content), "--force never overwrites AGENTS.md")
+}
+
+// A branch moves under a new project, so nothing ct init writes may name one.
+func TestInit_NoFileImportsABranch(t *testing.T) {
+	dir := t.TempDir()
+	written, err := scaffold.Init(dir, scaffold.Options{})
+	require.NoError(t, err)
+
+	for _, name := range written {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		assert.NotContains(t, string(content), "@master", "%s", name)
+	}
 }
 
 // Reading a Values key that no values file declares fails the render, so the

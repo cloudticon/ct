@@ -5,8 +5,8 @@ A ct package is a directory with a `main.ct`. It can import other packages by UR
 ## Imports and the package cache
 
 ```ts
-import { app } from "github.com/cloudticon/k8s-factories@master";
-import { configMap } from "github.com/cloudticon/k8s@v1.4.0";
+import { app } from "github.com/cloudticon/k8s-factories@v1.1.0";
+import { configMap } from "github.com/cloudticon/k8s@v1.36.2";
 import { preset } from "git.example.com/group/team/lib@v2/presets/ha"; // sub-path inside the repository
 import { helper } from "./lib/helper.ts";                              // a file of this package
 ```
@@ -21,8 +21,8 @@ import { helper } from "./lib/helper.ts";                              // a file
 To see what a package exports, and the options of its factories, without reading its sources in the cache:
 
 ```bash
-ct explain github.com/cloudticon/k8s-factories@master            # exports, with file and line
-ct explain github.com/cloudticon/k8s-factories@master app.web    # options of one factory
+ct explain github.com/cloudticon/k8s-factories@v1.1.0            # exports, with file and line
+ct explain github.com/cloudticon/k8s-factories@v1.1.0 app.web    # options of one factory
 ```
 
 It uses the copy that `ct.lock` in the current directory pins, or the package cache. See [`ct explain` in the README](../README.md#field-and-package-reference--ct-explain).
@@ -67,7 +67,7 @@ A version asked for only by a package version that `ct lock` did not select is s
 
 ## `ct lock`: pin every package
 
-Without a lock, `@master` means "whatever master is when the cache was filled". That differs between your laptop, a colleague's and CI. `ct lock` fixes that:
+Without a lock, a version means "whatever it pointed to when the cache was filled": a tag can be moved, and a branch such as `@master` moves on. That can differ between your laptop, a colleague's and CI. The imports of your imports are not in your code either. `ct lock` pins all of them:
 
 ```bash
 ct lock            # in the package directory
@@ -75,7 +75,7 @@ ct lock ./deploy   # or point at it
 ```
 
 ```
-wrote ct.lock with 2 package(s)
+wrote ct.lock with 3 package(s)
 ```
 
 It bundles `main.ct`, resolves every imported package, **including packages imported by packages**, and writes `ct.lock`:
@@ -86,14 +86,19 @@ It bundles `main.ct`, resolves every imported package, **including packages impo
   "ct": "v0.1.0-beta.12",
   "packages": [
     {
-      "url": "https://github.com/cloudticon/k8s-factories@master",
-      "commit": "ff1dfb15246fb4dc849871e25a6fca126d50fb2d",
-      "hash": "sha256:e5311fbb3f9756df10b701271bffbf11aa8c70c62952a15880b81505a034b5f8"
+      "url": "https://github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1",
+      "commit": "7026bb02712bd42677128a676fc532ed2dbb1c8a",
+      "hash": "sha256:0b93c7fcaf4c8bf65895647b3b783bac54d9d7041946a95744ffded2bcd94ff8"
     },
     {
-      "url": "https://github.com/cloudticon/k8s@master",
-      "commit": "e2a3c214f29619fd1e66d8cc10e4cd43c3f1e9df",
-      "hash": "sha256:ff799884784cc234f50e894f5464deb59f1febc8e2e49dbca057f2639eb5c948"
+      "url": "https://github.com/cloudticon/k8s-factories@v1.1.0",
+      "commit": "0f6fc7c66b803ab5469f53d822a9623e343e956c",
+      "hash": "sha256:fd5636463e55fe2d941ce48e756879eeea2ad53e740c150a93e00a48acc9b2a1"
+    },
+    {
+      "url": "https://github.com/cloudticon/k8s@v1.36.2",
+      "commit": "c0953b76a2f12a9554c1cefca983ce5436db26c0",
+      "hash": "sha256:92d160b406bb716778c36f9d00c60d7e6750c3bdc8403581645c6d405d32381a"
     }
   ]
 }
@@ -134,7 +139,7 @@ Run `--update` on purpose, in its own commit, and read the diff of `ct.lock`.
 Once `ct.lock` exists, `ct template`, `ct check`, `ct apply`, `ct diff`, `ct dev` (main.ct and dev.ct) and `ct types --dev` use the pinned commits and check each package's hash. A package whose files differ from the lock fails:
 
 ```
-Error: package github.com/cloudticon/k8s@master does not match ct.lock (hash sha256:…, pinned sha256:…) [package-hash-mismatch]
+Error: package github.com/cloudticon/k8s@v1.36.2 does not match ct.lock (hash sha256:…, pinned sha256:…) [package-hash-mismatch]
   hint: the package's files changed after it was locked; restore them (`ct vendor` again) or re-pin with `ct lock`
 ```
 
@@ -181,8 +186,9 @@ deploy/
   ct.lock
   vendor/
     .ct-vendor                                   # marker: ct vendor wrote this directory
-    github.com/cloudticon/k8s-factories@master/
-    github.com/cloudticon/k8s@master/
+    github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1/
+    github.com/cloudticon/k8s-factories@v1.1.0/
+    github.com/cloudticon/k8s@v1.36.2/
 ```
 
 A package with a `vendor/` directory resolves imports **only** from it, like Go. Every import must be pinned and vendored, otherwise the render fails with `lock-mismatch` ("not pinned" or "not vendored"). Each vendored package is checked against its hash, so a hand edit inside `vendor/` is caught (`package-hash-mismatch`).
@@ -194,7 +200,7 @@ ct vendor ./deploy -o ../gitops/vendor/github.com/acme/app/deploy
 ```
 
 ```
-vendored the package and 2 dependency(ies) into ../gitops/vendor/github.com/acme/app/deploy
+vendored the package and 3 dependency(ies) into ../gitops/vendor/github.com/acme/app/deploy
 ```
 
 This copies the package plus a `vendor/` with its dependencies. The package is only what its renders read: `main.ct` and the local files it imports, the values files at the top of the package (`values.json`, `values.yaml`, `values.yml`, `values-*.json|yaml|yml`) and `ct.lock`. Nothing else in the directory travels, so `main.ct` can sit at the root of an application repository without copying the application's sources, `.env` files or `.git`. This is how a package gets into a [GitOps repository](gitops.md).
@@ -223,7 +229,7 @@ The sub-path must stay inside the repository: `..` in it fails with `import-outs
 
 `ct gen` writes TypeScript modules of typed `resource()` factories, one file per group/version: `<out>/<group with dots as dashes>/<version>.ts` (`core` for the core group). Existing files with the same path are replaced, others are kept. Files are written only after every source was read and parsed, so a run that fails while reading or parsing sources leaves `-o` untouched.
 
-`cloudticon/k8s` holds the built-in kinds and is versioned like Kubernetes: one `release-1.<minor>` branch and one `v1.<minor>.0` tag per supported minor, each regenerated with `ct gen kube` (1.36 to 1.38 are being prepared; the tags are not published yet). Import the one that matches your clusters. To regenerate the built-in kinds for a minor:
+`cloudticon/k8s` holds the built-in kinds: one `release-1.<minor>` branch per supported Kubernetes minor (1.36 to 1.38), generated with `ct gen kube`, and `v1.<minor>.<patch>` tags on it, where `<patch>` counts the releases of the library, not the Kubernetes patch version. Import a tag of the minor that matches your clusters. To regenerate the built-in kinds for a minor:
 
 ```bash
 ct gen kube v1.37.4 -o resources
@@ -234,7 +240,7 @@ It downloads the OpenAPI v3 files of that release from `raw.githubusercontent.co
 To type a CRD, point `ct gen crd` at files, directories (read recursively for `*.yaml` and `*.yml` in sorted order) or https URLs:
 
 ```bash
-ct gen crd https://example.com/crd.yaml -o resources --import github.com/cloudticon/k8s@<tag>
+ct gen crd https://example.com/crd.yaml -o resources --import github.com/cloudticon/k8s@v1.36.2
 ```
 
 Then import the generated module from `main.ct`. `--import` is the module the generated files take `resource` and `z` from (default `../../`, which suits `resources/<group>/<version>.ts` inside `cloudticon/k8s`); use a pinned `cloudticon/k8s` import elsewhere. It must be a `cloudticon/k8s` version that has `z.intOrString()` and `z.unknown()`.

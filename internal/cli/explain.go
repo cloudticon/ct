@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/cloudticon/ct/internal/scaffold"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/explain"
 	"github.com/cloudticon/ct/pkg/packages"
@@ -31,7 +32,8 @@ func newExplainCmd() *cobra.Command {
 			"or where any other export is defined. The package comes from the package cache and is downloaded only when it is not there; " +
 			"a package pinned in ./ct.lock is read at its pin. TypeScript types are not listed: they do not exist at runtime.",
 		Example: "ct explain Deployment.spec.strategy\nct explain Pod.spec.containers -o json\n" +
-			"ct explain github.com/cloudticon/k8s-factories@master\nct explain github.com/cloudticon/k8s-factories@master app.web",
+			"ct explain github.com/cloudticon/k8s-factories@" + scaffold.K8sFactoriesVersion + "\n" +
+			"ct explain github.com/cloudticon/k8s-factories@" + scaffold.K8sFactoriesVersion + " app.web",
 		Args: usageArgs(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runExplain(cmd, args, opts)
