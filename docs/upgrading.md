@@ -13,7 +13,7 @@ Start with `ct check` on every project. It renders and validates the base and ev
 
 ## Exit codes
 
-Every failure used to exit with 1. Now 1 means the code, values, manifests, lock or Release files are wrong, or the cluster rejected a particular object; 2 means ct was called wrongly; 3 means the cluster is unreachable or a request failed as a whole, `namespace-not-found` or `release-locked`. In `ct dev`, a failure that is not a diagnostic also exits with 3.
+Every failure used to exit with 1. Now 1 means the code, values, manifests, lock or Release files are wrong, or the cluster rejected an object that ct applies or checks; 2 means ct was called wrongly; 3 means the cluster is unreachable or refused another request (listing, a failed delete or prune), `namespace-not-found` or `release-locked`. In `ct dev`, a failure that is not a diagnostic also exits with 3.
 
 ## `--context`
 
