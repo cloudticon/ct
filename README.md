@@ -692,6 +692,24 @@ ct types . --dev           # dev.d.ts for dev.ct
 
 `values.d.ts` holds a `CtValues` interface inferred from your values file; `globals.d.ts` declares `Values`, `Release` and `hashedName`. The command also caches URL imports so the editor resolves them offline.
 
+## Claude Code plugin
+
+The `ct` plugin from [cloudticon/claude-plugins](https://github.com/cloudticon/claude-plugins) teaches Claude Code to work with ct packages. In Claude Code:
+
+```
+/plugin marketplace add cloudticon/claude-plugins
+/plugin install ct@cloudticon
+```
+
+or from a shell:
+
+```bash
+claude plugin marketplace add cloudticon/claude-plugins
+claude plugin install ct@cloudticon
+```
+
+It adds four skills, which load when a task matches: `ct:authoring` (writing `main.ct` and values files), `ct:cli` (commands, flags and diagnostics), `ct:dev` (`ct dev` and `dev.ct`) and `ct:gitops` (delivery with Flux or Argo CD). A session-start hook makes `ct` available in the session: it uses the `ct` on your `PATH`, or downloads a release when there is none or `ct.lock` pins another version.
+
 ## CLI reference
 
 ```
