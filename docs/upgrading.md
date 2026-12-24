@@ -59,6 +59,7 @@ Since `k8s-factories` v1.0.0 the old helpers are gone. The [release notes](relea
 | `expose({ type: "istio" })` | `expose.http`, a Gateway API `HTTPRoute` (needs a Gateway); no `VirtualService`, `Gateway` or `Certificate` |
 | `routes: [{ prefix, destination }]` | `routes: { "/api": api }` |
 | `createFactory({ networking, webApp: { defaults } })` | `createPlatform({ gateway, defaults })`; it returns `app` only, import `expose` from the library; `replicas` and `scaling` cannot be defaults |
+| `createFactory({ networking: { ingressClassName, annotations, tls } })` | `className`, `annotations` and `tlsSecret` in every `expose.ingress`; `createPlatform` has no ingress defaults |
 | `resourcePresets`, `transform` | no counterpart: write `{ requests, limits }`, or wrap the factory in your own function |
 
 Pods of the new factories run as non-root with all capabilities dropped. An image that must run as root needs `securityContext: false`. Run `ct diff` before the first apply.
@@ -101,7 +102,9 @@ Custom resources whose factory registers a schema (`resource()` of `k8s` v1.36.2
 | two runs could interleave | a Lease per release; the second run gets `release-locked` (exit 3) | give the kubeconfig user `get`, `create`, `update`, `delete` on `coordination.k8s.io` `leases` in the inventory namespace |
 | — | objects carry `ct.cloudticon.com/release-namespace` | nothing; same-named releases in two namespaces are now separate |
 
-`ct dev` always takes conflicting fields back (as with `--force-conflicts`) but never adopts another release's objects; use `--name` to work on a release installed with `ct apply`.
+`ct dev` always takes conflicting fields back (as with `--force-conflicts`) but has no `--adopt`: an existing object that does not belong to its release, whether made by hand, by another tool or by another release, is `not-owned`. Use `--name` to work on a release installed with `ct apply`.
+
+`ct dev --delete` also keeps Namespaces and CRDs and has no flag to delete them. `ct delete <name> -n <namespace>` with `--delete-namespaces`/`--delete-crds` does.
 
 See [`ct apply` and `ct delete`](apply.md) for details.
 
@@ -110,7 +113,7 @@ See [`ct apply` and `ct delete`](apply.md) for details.
 - Problems with values files have the code `values` instead of `error`.
 - A duplicate object no longer hides the other problems, so one run can report several.
 - An object the cluster rejects has a code, the field path and the line of `main.ct`.
-- `ct dev` diagnostics no longer start with `running dev mode:`.
+- In `ct dev`, a rejected apply (an object or a missing namespace) and `release-locked` from `ct dev --delete` are printed without `running dev mode:` in front. Other errors keep it, such as a failure to run `main.ct` or `release-locked` while `ct dev` applies.
 - `ct diff` and `ct apply --dry-run` report `namespace-not-found` once per namespace, with the number of objects.
 
 New codes since v0.1.0-beta.1: `forbidden`, `invalid-input`, `values`, `unknown-values-key`, `usage`, `memory-limit`, `import-outside-package`, `lock-mismatch`, `package-hash-mismatch`, `ct-version-mismatch`, `version-conflict`, `invalid-release`, `secret-data`, `empty-render`, `not-owned`, `field-conflict`, `release-locked`, `render-output-too-large`. See [Diagnostics](diagnostics.md).
