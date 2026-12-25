@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/internal/dev"
 	"github.com/cloudticon/ct/pkg/k8s"
 	"github.com/spf13/cobra"
@@ -32,11 +33,11 @@ func stubApplyRender(t *testing.T) {
 	origR, origS := renderResourcesForApply, resolveSourceDirForApply
 	t.Cleanup(func() { renderResourcesForApply, resolveSourceDirForApply = origR, origS })
 	resolveSourceDirForApply = func(string, bool) (string, error) { return "/tmp/x", nil }
-	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, origins, error) {
+	renderResourcesForApply = func(string, templateOpts) ([]k8s.Resource, applyerr.Origins, error) {
 		return []k8s.Resource{{
 			"apiVersion": "v1", "kind": "ConfigMap",
 			"metadata": map[string]interface{}{"name": "cfg", "namespace": "dev"},
-		}}, origins{}, nil
+		}}, applyerr.Origins{}, nil
 	}
 }
 

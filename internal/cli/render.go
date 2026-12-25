@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/internal/output"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
@@ -248,7 +249,7 @@ func renderPackage(pkgDir string, p packageRender) (map[string][]byte, error) {
 			annotationPackageHash: hash,
 		}
 		if p.annotateSource {
-			if chain := where.of(res); len(chain) > 0 {
+			if chain := where.Of(res); len(chain) > 0 {
 				ann[annotationSource] = fmt.Sprintf("%s:%d:%d", chain[0].File, chain[0].Line, chain[0].Column)
 			}
 		}
@@ -322,7 +323,7 @@ func inputsHash(pkgDir string, inputs []string) (string, error) {
 }
 
 // checkSecretData rejects Secrets that carry values.
-func checkSecretData(resources []engine.Resource, where origins) error {
+func checkSecretData(resources []engine.Resource, where applyerr.Origins) error {
 	var list diag.List
 	for _, res := range resources {
 		if res["apiVersion"] != "v1" || res["kind"] != "Secret" {
@@ -336,7 +337,7 @@ func checkSecretData(resources []engine.Resource, where origins) error {
 					Resource: manifest.Ref(res),
 					Path:     field,
 					Hint:     "create the Secret with the cluster's secret operator (Infisical, External Secrets) and reference it, or set spec.allowSecretData: true in the Release",
-				}.AtChain(where.of(res)))
+				}.AtChain(where.Of(res)))
 				break
 			}
 		}

@@ -1,0 +1,9 @@
+import { app, probe } from "github.com/cloudticon/k8s-factories@v1.1.0";
+
+app.web({
+  name: "api",
+  image: Values.image,
+  ports: { http: 8080 },
+  replicas: Values.replicas,
+  probes: probe.http("/healthz"),
+});

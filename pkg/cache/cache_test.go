@@ -297,10 +297,13 @@ func TestCloneFailureReason_OneLine(t *testing.T) {
 		out  string
 		want string
 	}{
-		"version": {"Cloning into '" + dir + "'...\nwarning: Could not find remote branch v9 to clone.\nfatal: Remote branch v9 not found in upstream origin\n", `version "v9" not found`},
-		"repo":    {"Cloning into '" + dir + "'...\nremote: Repository not found.\nfatal: repository 'https://github.com/acme/lib.git/' not found\n", "repository not found"},
-		"access":  {"Cloning into '" + dir + "'...\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\n", "not found or access denied"},
-		"other":   {"Cloning into '" + dir + "'...\nfatal: unable to access '" + dir + "': weird\n", "unable to access 'the cache': weird"},
+		"version":  {"Cloning into '" + dir + "'...\nwarning: Could not find remote branch v9 to clone.\nfatal: Remote branch v9 not found in upstream origin\n", `version "v9" not found`},
+		"repo":     {"Cloning into '" + dir + "'...\nremote: Repository not found.\nfatal: repository 'https://github.com/acme/lib.git/' not found\n", "repository not found"},
+		"access":   {"Cloning into '" + dir + "'...\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\n", "not found or access denied"},
+		"ssh host": {"Cloning into '" + dir + "'...\nssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n", "host github.com is unreachable"},
+		"ssh repo": {"Cloning into '" + dir + "'...\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n", "not found or access denied"},
+		"local":    {"fatal: '/srv/lib.git' does not appear to be a git repository\n", "not found or access denied"},
+		"other":    {"Cloning into '" + dir + "'...\nfatal: unable to access '" + dir + "': weird\n", "unable to access 'the cache': weird"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -1,0 +1,23 @@
+import { deployment, service, configMap } from "github.com/cloudticon/k8s@v1.36.2";
+
+const labels = { app: "web" };
+
+const web = deployment({
+  name: "web",
+  selector: { matchLabels: labels },
+  template: {
+    metadata: { labels },
+    spec: {
+      containers: [{ name: "web", image: Values.image, ports: [{ name: "http", containerPort: 8080 }] }],
+    },
+  },
+});
+
+service({
+  name: "web",
+  selector: web.spec.selector.matchLabels,   // cross-reference, not a copy
+  ports: [{ port: 80, targetPort: "http" }],
+});
+
+// values.json declares the optional key: "logLevel": null
+configMap({ name: "web-config", data: { LOG_LEVEL: Values.logLevel ?? "info" } });

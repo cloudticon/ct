@@ -7,22 +7,24 @@ import (
 	"strings"
 )
 
-const mainCtTemplate = `import { webApp } from "github.com/cloudticon/k8s-factories@master";
+const mainCtTemplate = `import { app } from "github.com/cloudticon/k8s-factories@` + K8sFactoriesVersion + `";
 
-// webApp registers a Deployment and a Service (plus HPA/Ingress when asked).
+// app.web registers a Deployment and a Service, plus a PodDisruptionBudget when
+// replicas > 1. Set scaling instead of replicas for a HorizontalPodAutoscaler.
+// Pods must run as a non-root user, so the image has to support that.
 // Drop down to primitives from github.com/cloudticon/k8s for anything else.
-webApp({
+app.web({
   name: Values.name,
   image: Values.image,
-  port: Values.port,
+  ports: { http: Values.port },
   replicas: Values.replicas,
 });
 `
 
 const valuesJsonTemplate = `{
   "name": "web-app",
-  "image": "nginx:1.27",
-  "port": 80,
+  "image": "nginxinc/nginx-unprivileged:1.27",
+  "port": 8080,
   "replicas": 2
 }
 `
@@ -51,7 +53,8 @@ read in code as ` + "`Values.<key>`" + `.
 - Field reference, offline: ` + "`ct explain Deployment.spec.template.spec.containers`" + `.
 - Editor types: ` + "`ct types .`" + `.
 - Typed CRDs: ` + "`ct gen crd <file|dir|https-url> -o resources --import <cloudticon/k8s import>`" + ` writes ` + "`resource()`" + `
-  modules to import (see docs/packages.md in the ct repository).
+  modules to import; pass ` + "`--import github.com/cloudticon/k8s@" + K8sVersion + "`" + `
+  (see docs/packages.md in the ct repository).
 - Preview: ` + "`ct diff <release> . -n <namespace> --context <context>`" + ` lists what apply
   would create, change and prune; ` + "`ct apply ... --dry-run`" + ` checks every object with
   the API server without writing.
@@ -61,16 +64,19 @@ read in code as ` + "`Values.<key>`" + `.
 ## Where the code of imports lives
 
 Imported packages are cloned to ` + "`~/.ct/cache/<host>/<owner>/<repo>@<version>/`" + `
-(for example ` + "`~/.ct/cache/github.com/cloudticon/k8s-factories@master/`" + `). Read
+(for example ` + "`~/.ct/cache/github.com/cloudticon/k8s-factories@" + K8sFactoriesVersion + "/`" + `). Read
 the TypeScript there to see which options a factory accepts and which objects
 a primitive builds. Do not edit the cache.
 
 ## Exit codes
 
 - 0: success.
-- 1: the .ct code, values or manifests are wrong. Fix the project.
+- 1: the .ct code, values or manifests are wrong, or the cluster rejected an
+  object on apply. Fix what the diagnostic points at.
 - 2: ct was called wrongly (arguments, flags, command). Read the usage hint.
-- 3: the cluster is unreachable or refused the request. Not a code problem.
+- 3: the cluster is unreachable or refused another request (listing, deleting,
+  pruning), a namespace is missing or another run holds the release. Not a code
+  problem.
 
 ## Diagnostic codes
 
@@ -87,16 +93,22 @@ Each diagnostic carries one of these codes (stable; tools match them):
 ## Rules
 
 - Imports are URLs (` + "`github.com/<owner>/<repo>@<version>`" + `) or relative paths.
+  Import a package by its version tag, not by a branch such as ` + "`master`" + `:
+  a branch moves, and a branch next to a tag is a ` + "`version-conflict`" + `.
   There is no npm. Relative imports stay inside the project (` + "`import-outside-package`" + `);
   ` + "`ct.lock`" + ` pins package versions (` + "`ct lock`" + `), keep it committed.
 - No async/await: rendering is synchronous.
-- Prefer factories from github.com/cloudticon/k8s-factories (` + "`webApp`" + `, ...);
-  use primitives from github.com/cloudticon/k8s for other objects.
+- Prefer factories from github.com/cloudticon/k8s-factories: ` + "`app.web`" + ` (and
+  ` + "`app.worker`, `app.job`, `app.cron`, `app.stateful`" + `) for workloads,
+  ` + "`expose.http`" + ` for a Gateway API route, ` + "`createPlatform`" + ` for the cluster's
+  gateway, secret store and defaults. Use primitives from
+  ` + "`github.com/cloudticon/k8s@" + K8sVersion + "`" + ` for other objects.
 - Each object needs a unique kind + name + namespace.
 - ` + "`Values`" + ` keys: reading a key that no values file declares is an error
   (` + "`unknown-values-key`" + `). Declare every key in the values file; write ` + "`null`" + `
   for optional ones and read them with ` + "`?.`" + ` or ` + "`??`" + `. The project values file
-  (` + "`values.json`" + `/` + "`values.yaml`" + `) is always the base; ` + "`-f`" + ` files layer on top.
+  (` + "`values.json`" + `/` + "`values.yaml`" + `/` + "`values.yml`" + `) is always
+  the base; ` + "`-f`" + ` files layer on top.
 - ` + "`Release.name`" + ` is the first argument of ` + "`ct template`" + `/` + "`apply`" + ` (for ` + "`ct check`" + `:
   ` + "`--name`" + `, default the directory name); ` + "`Release.namespace`" + ` is ` + "`-n`" + `
   (default ` + "`default`" + `). Use them instead of hardcoding names and namespaces.

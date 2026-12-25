@@ -2,9 +2,9 @@ name: Build
 
 on:
   push:
-    branches: [master]
+    branches: [master, "release/**"]
   pull_request:
-    branches: [master]
+    branches: [master, "release/**"]
 
 jobs:
   test:
@@ -18,6 +18,20 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
       - run: go test -race ./...
+
+  # Renders the documentation examples and a fresh `ct init` project. The
+  # libraries are downloaded from GitHub by tag.
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ct
+        run: go build -ldflags="-s -w" -o ct ./cmd/ct
+      - name: Render the examples
+        run: CT_BIN="$PWD/ct" go test -count=1 -v ./examples
 
   build:
     needs: test

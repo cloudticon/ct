@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudticon/ct/internal/applyerr"
 	"github.com/cloudticon/ct/internal/output"
 	"github.com/cloudticon/ct/pkg/diag"
 	"github.com/cloudticon/ct/pkg/engine"
@@ -67,7 +68,7 @@ func init() {
 
 func addRenderFlags(cmd *cobra.Command, opts *templateOpts) {
 	cmd.Flags().BoolVar(&opts.validate, "validate", true, "check rendered objects against the Kubernetes API schema before output")
-	cmd.Flags().StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "values file (JSON or YAML); repeat to deep-merge files left to right; replaces auto-detected values.json/values.yaml")
+	cmd.Flags().StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "values file (JSON or YAML) layered on the project's values.json/values.yaml/values.yml; repeat to deep-merge files left to right")
 	cmd.Flags().StringArrayVar(&opts.setValues, "set", nil, "override a value (e.g. --set replicas=5, --set 'annotations.a\\.b/c=x'); numbers, true/false and null are typed")
 	cmd.Flags().StringArrayVar(&opts.setStringValues, "set-string", nil, "override a value, always as a string (e.g. --set-string image.tag=1.10)")
 	cmd.Flags().BoolVar(&opts.locked, "locked", false, "fail unless ct.lock pins exactly the imported packages and was written by this ct version")
@@ -106,21 +107,9 @@ func renderResources(dir string, opts templateOpts) ([]engine.Resource, error) {
 	return resources, err
 }
 
-// origins maps an object's server-side identity to the call chain in the
-// user's code that registered it, so errors found later (on apply) can still
-// point at main.ct.
-type origins map[string][]diag.Frame
-
-func (o origins) of(res engine.Resource) []diag.Frame {
-	if o == nil || res == nil {
-		return nil
-	}
-	return o[manifest.Identity(res)]
-}
-
 // renderWithOrigins is renderResources that also returns where each object
 // was registered.
-func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origins, error) {
+func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, applyerr.Origins, error) {
 	entryPoint := filepath.Join(dir, "main.ct")
 	if _, err := os.Stat(entryPoint); os.IsNotExist(err) {
 		return nil, nil, fmt.Errorf("entry point not found: %s", entryPoint)
@@ -198,12 +187,7 @@ func renderWithOrigins(dir string, opts templateOpts) ([]engine.Resource, origin
 		return nil, nil, problems
 	}
 	resources := result.Resources
-	where := make(origins, len(resources))
-	for i, res := range resources {
-		if o := result.Origin(i); o != nil {
-			where[manifest.Identity(res)] = o
-		}
-	}
+	where := applyerr.NewOrigins(result)
 	manifest.SortForApply(resources)
 	return resources, where, nil
 }

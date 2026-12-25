@@ -1,0 +1,6 @@
+// main.ct
+import { worker } from "./lib/worker";   // .ct/.ts extensions are optional
+
+// values.json: "workers": [{ "name": "mail", "queue": "mail", "replicas": null }]
+// (every entry declares replicas, null when the default is fine)
+for (const w of Values.workers) worker(w);

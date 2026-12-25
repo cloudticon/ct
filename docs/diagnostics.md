@@ -7,9 +7,9 @@ Every error ct reports is a diagnostic with a **stable code**. Tools and coding 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
 | 0 | success | — |
-| 1 | the `.ct` code, values, manifests, lock or Release files are wrong, or the flags must change (`not-owned`, `field-conflict`, `empty-render`) | fix what the diagnostic points at |
+| 1 | the `.ct` code, values, manifests, lock or Release files are wrong, the flags must change (`not-owned`, `field-conflict`, `empty-render`), or the cluster rejected an object that ct applies or checks (`forbidden`, `invalid-value`, `unknown-kind`, ...) | fix what the diagnostic points at; for `forbidden`, check `--context` and RBAC |
 | 2 | wrong use of ct: arguments, flags, unknown command (`usage`) | fix the call; the hint shows the usage line and an example |
-| 3 | cluster error: connection, authorization, a rejected request, `namespace-not-found`, `release-locked` | check the cluster, kubeconfig and `--context`; retry a `release-locked` later |
+| 3 | any other cluster error: connection, a refused request (listing, a failed delete or prune), `namespace-not-found`, `release-locked` | check the cluster, kubeconfig and `--context`; retry a `release-locked` later |
 
 ## Codes
 
@@ -77,7 +77,7 @@ See [GitOps](gitops.md).
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
-| `namespace-not-found` | the target namespace does not exist | `--create-namespace`, or a Namespace object in `main.ct` |
+| `namespace-not-found` | the target namespace does not exist (`ct diff` and `ct apply --dry-run` report it once per namespace, with the number of objects) | `--create-namespace`, or a Namespace object in `main.ct` |
 | `forbidden` | the cluster refused access | check `--context` and the user's RBAC |
 | `not-owned` | an existing object belongs to no or another release | `--adopt` if this release should own it |
 | `field-conflict` | another field manager owns fields the code sets | `--force-conflicts`, or stop setting them |

@@ -1,0 +1,7 @@
+{
+  "image": "ghcr.io/acme/worker:1.0.0",
+  "workers": [
+    { "name": "mail", "queue": "mail", "replicas": null },
+    { "name": "reports", "queue": "reports", "replicas": 3 }
+  ]
+}

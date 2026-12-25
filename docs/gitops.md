@@ -35,7 +35,7 @@ Because the rendered output is committed in the same pull request as the change 
 
 ### `ct.lock`: pinned dependencies
 
-A package imports other packages by URL (`github.com/cloudticon/k8s-factories@master`). A branch moves; a lock does not. `ct lock` pins every import, including imports of imports, to the commit it resolved to and a hash of its files, and records the ct version that wrote it:
+A package imports other packages by URL (`github.com/cloudticon/k8s-factories@v1.1.0`). A tag can be moved and a branch moves on; a lock does not. `ct lock` pins every import, including imports of imports, to the commit it resolved to and a hash of its files, and records the ct version that wrote it:
 
 ```bash
 cd deploy && ct lock
@@ -47,14 +47,19 @@ cd deploy && ct lock
   "ct": "v0.1.0-beta.12",
   "packages": [
     {
-      "url": "https://github.com/cloudticon/k8s-factories@master",
-      "commit": "ff1dfb15246fb4dc849871e25a6fca126d50fb2d",
-      "hash": "sha256:e5311fbb3f9756df10b701271bffbf11aa8c70c62952a15880b81505a034b5f8"
+      "url": "https://github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1",
+      "commit": "7026bb02712bd42677128a676fc532ed2dbb1c8a",
+      "hash": "sha256:0b93c7fcaf4c8bf65895647b3b783bac54d9d7041946a95744ffded2bcd94ff8"
     },
     {
-      "url": "https://github.com/cloudticon/k8s@master",
-      "commit": "e2a3c214f29619fd1e66d8cc10e4cd43c3f1e9df",
-      "hash": "sha256:ff799884784cc234f50e894f5464deb59f1febc8e2e49dbca057f2639eb5c948"
+      "url": "https://github.com/cloudticon/k8s-factories@v1.1.0",
+      "commit": "0f6fc7c66b803ab5469f53d822a9623e343e956c",
+      "hash": "sha256:fd5636463e55fe2d941ce48e756879eeea2ad53e740c150a93e00a48acc9b2a1"
+    },
+    {
+      "url": "https://github.com/cloudticon/k8s@v1.36.2",
+      "commit": "c0953b76a2f12a9554c1cefca983ce5436db26c0",
+      "hash": "sha256:92d160b406bb716778c36f9d00c60d7e6750c3bdc8403581645c6d405d32381a"
     }
   ]
 }
@@ -81,8 +86,9 @@ vendor/github.com/acme/app/deploy/
   .ct-vendored                                  # marker: ct wrote this directory
   vendor/
     .ct-vendor
-    github.com/cloudticon/k8s-factories@master/ # pinned dependencies
-    github.com/cloudticon/k8s@master/
+    github.com/cloudticon/crds/gateway-api@v1.7.1+k8s.1/ # pinned dependencies
+    github.com/cloudticon/k8s-factories@v1.1.0/
+    github.com/cloudticon/k8s@v1.36.2/
 ```
 
 Only what renders read is copied: `main.ct` and its local imports, the top-level values files and `ct.lock`. Other files of the application repository (sources, `.env`, docs) stay behind. ct only replaces a directory it wrote itself (the marker files), so `ct vendor` never overwrites something hand-made.

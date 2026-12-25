@@ -81,7 +81,7 @@ import { v } from "github.com/acme/k8s@v1.35.0";
 
 func TestRenderMainResources_FollowsSelectedLock(t *testing.T) {
 	dir := selectedProject(t)
-	resources, err := renderMainResources(dir, "default", "dev", nil)
+	resources, _, err := renderMainResources(dir, "default", "dev", nil)
 	require.NoError(t, err, "ct lock selected one version of k8s; ct dev must render with it")
 	require.Len(t, resources, 1)
 	assert.Equal(t, "k8s-1.35.0-1.35.0", resources[0]["metadata"].(map[string]interface{})["name"])
