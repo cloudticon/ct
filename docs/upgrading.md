@@ -79,13 +79,23 @@ Pods of the new factories run as non-root with all capabilities dropped. An imag
 
 Compare the output of `ct template` with what your old ct printed. Apart from the values and factory changes above, it differs when the code used `Date`, `Math.random()`, the time zone or pushed to an array in `Values`.
 
-Custom resources whose factory registers a schema (`resource()` of `k8s` v1.36.2, v1.37.2 and v1.38.2) are now validated, and built-in kinds are checked against Kubernetes 1.38.
+Custom resources whose factory registers a schema (`resource()` of `k8s` v1.36.2, v1.37.2 and v1.38.2) are now validated.
+
+Built-in kinds are checked against Kubernetes 1.38 instead of 1.35. Alpha APIs that Kubernetes dropped in between no longer pass:
+
+| Before | Now | What to do |
+| --- | --- | --- |
+| `PriorityClass` in `scheduling.k8s.io/v1alpha1` rendered | `unknown-kind` | use `scheduling.k8s.io/v1` |
+| `Workload` in `scheduling.k8s.io/v1alpha1` rendered | `unknown-kind` | move to the version your cluster serves; ct knows `v1alpha3` and `v1beta1` |
+| `workloadRef` in a pod spec rendered | `unknown-field` | Kubernetes 1.38 has `schedulingGroup` instead |
+
+If an older cluster still needs one of these, pass `--validate=false`; it turns off all validation of that run. `ct render` has no such flag.
 
 ## Packages
 
 - The cache can be moved with `CT_CACHE_DIR`, and ct no longer needs a home directory.
 - Two versions of one package in one render are a `version-conflict`. For two tags, `ct lock` selects the highest.
-- Package downloads stop after 2 minutes or 256 MiB.
+- Package downloads stop after 2 minutes or 256 MiB, counted for the whole shallow clone (`.git` included) even when you import one directory of the repository. The limits cannot be changed: move a package that hits them to a small repository of its own.
 - New: `ct lock`, `ct vendor`, `--locked`, `--offline`. Nothing changes until you create a `ct.lock`. We recommend running `ct lock` in every project and committing the file. See [Packages](packages.md).
 - Once a project has a `ct.lock`, upgrading ct means running `ct lock` again with the new version: `ct render`, `ct vendor` and `--locked` refuse a lock written by another version.
 - `ct vendor` copies only the files that renders read (since v0.1.0-beta.3), so run it again after upgrading from an earlier beta.
